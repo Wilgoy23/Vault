@@ -1,3 +1,4 @@
+import { hasChanges } from "../utils/entries";
 import { useEffect, useMemo, useState } from "react";
 import { X, ShieldCheck } from "lucide-react";
 import { addEntry } from "../api";
@@ -6,6 +7,7 @@ import PasswordInput from "./PasswordInput";
 import TotpSecretInput from "./TotpSecretInput";
 
 interface Props {
+  onDirty: (dirty: boolean) => void;
   folders: Folder[];
   entries?: Entry[];
   defaultFolderId?: string;
@@ -13,7 +15,7 @@ interface Props {
   onClose: () => void;
 }
 
-export default function AddEntryModal({ folders, entries = [], defaultFolderId, onAdded, onClose }: Props) {
+export default function AddEntryModal({ onDirty, folders, entries = [], defaultFolderId, onAdded, onClose }: Props) {
   const emailSuggestions = useMemo(
     () => [...new Set(entries.map((e) => e.email).filter(Boolean))].sort(),
     [entries]
@@ -28,12 +30,21 @@ export default function AddEntryModal({ folders, entries = [], defaultFolderId, 
   });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const dirty = hasChanges(form, { folder_id: defaultFolderId });
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (loading || e.key !== "Escape" || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      onClose();
+    };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, loading]);
 
   const set = (key: keyof typeof form) =>
     (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
@@ -84,7 +95,7 @@ export default function AddEntryModal({ folders, entries = [], defaultFolderId, 
         padding: "env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)",
         display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100,
       }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (!loading && e.target === e.currentTarget) onClose(); }}
     >
       <div className="panel modal sheet" style={{
         borderRadius: "var(--radius-lg)", padding: "0", width: "min(420px, calc(100vw - 24px))",
@@ -98,7 +109,7 @@ export default function AddEntryModal({ folders, entries = [], defaultFolderId, 
           flexShrink: 0,
         }}>
           <span style={{ fontWeight: 600, fontSize: "15px" }}>Add entry</span>
-          <button className="btn-icon" onClick={onClose} style={{ width: "28px", height: "28px" }}>
+          <button className="btn-icon" disabled={loading} onClick={onClose} style={{ width: "28px", height: "28px" }}>
             <X size={14} strokeWidth={2} />
           </button>
         </div>
@@ -170,7 +181,7 @@ export default function AddEntryModal({ folders, entries = [], defaultFolderId, 
           )}
           {error && <p className="error">{error}</p>}
           <div style={{ display: "flex", gap: "8px", marginTop: "2px" }}>
-            <button type="button" className="btn-ghost" onClick={onClose} style={{ flex: 1 }}>Cancel</button>
+            <button type="button" className="btn-ghost" disabled={loading} onClick={onClose} style={{ flex: 1 }}>Cancel</button>
             <button type="submit" className="btn-primary" disabled={loading} style={{ flex: 1 }}>
               {loading ? "Saving…" : "Add entry"}
             </button>

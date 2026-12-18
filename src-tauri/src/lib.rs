@@ -1141,6 +1141,9 @@ fn watch_sync_folder(app: tauri::AppHandle) {
                 _ => None,
             }
         };
+        if let Some(Ok(_)) = &outcome {
+            let _ = app.emit("folder-check", vault::vault_exists());
+        }
         match outcome {
             Some(Ok(true)) => {
                 let _ = app.emit("vault-changed", ());
@@ -1150,7 +1153,10 @@ fn watch_sync_folder(app: tauri::AppHandle) {
                 lock_and_notify(&app);
                 let _ = app.emit("vault-sync-error", e);
             }
-            // Mid-upload, file locked, etc.: try again next tick
+            // Transient failures are retried on the next tick. Send no paths or errors.
+            Some(Err(_)) => {
+                let _ = app.emit("folder-check", false);
+            }
             _ => {}
         }
     });

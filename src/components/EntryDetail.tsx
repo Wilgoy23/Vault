@@ -1,3 +1,4 @@
+import { hasChanges } from "../utils/entries";
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check, Eye, EyeOff, Pencil, Trash2, X, Save, ShieldCheck, History, ChevronDown } from "lucide-react";
 import { Entry, Folder } from "../types";
@@ -9,6 +10,8 @@ import { useIsMobile } from "../utils/platform";
 import TotpSecretInput from "./TotpSecretInput";
 
 interface Props {
+  onDirty: (dirty: boolean) => void;
+  guard: (action: () => void) => void;
   entry: Entry;
   folders: Folder[];
   onUpdated: (entry: Entry) => void;
@@ -269,11 +272,17 @@ function ClipboardBanner({ countdown }: { countdown: number | null }) {
   );
 }
 
-export default function EntryDetail({ entry, folders, onUpdated, onDeleted, editTrigger }: Props) {
+export default function EntryDetail({ onDirty, guard, entry, folders, onUpdated, onDeleted, editTrigger }: Props) {
   const [editing, setEditing] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [form, setForm] = useState({ ...entry });
   const [error, setError] = useState("");
+
+  const dirty = editing && hasChanges(form, entry);
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { copied, copy, countdown } = useClipboard(entry.id);
   const isMobile = useIsMobile();
@@ -396,7 +405,7 @@ export default function EntryDetail({ entry, folders, onUpdated, onDeleted, edit
               </>
             ) : (
               <>
-                <button className="btn-icon" onClick={() => { setEditing(false); setError(""); }} title="Cancel">
+                <button className="btn-icon" onClick={() => guard(() => { setEditing(false); setForm({ ...entry }); setError(""); })} title="Cancel">
                   <X size={14} strokeWidth={2} />
                 </button>
                 <button
