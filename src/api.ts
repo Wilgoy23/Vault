@@ -105,6 +105,7 @@ export const addEntry = (payload: {
   url?: string;
   notes?: string;
   folderId?: string;
+  info?: { category: string; tags: string };
   totpSecret?: string;
 }) => invoke<Entry>("add_entry", payload);
 
@@ -117,6 +118,7 @@ export const updateEntry = (payload: {
   url?: string;
   notes?: string;
   folderId?: string;
+  info?: { category: string; tags: string };
   totpSecret?: string;
 }) => invoke<Entry>("update_entry", payload);
 

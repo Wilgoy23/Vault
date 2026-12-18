@@ -1,5 +1,5 @@
 import { Star } from "lucide-react";
-import { hasChanges } from "../utils/entries";
+import { secretLabel, hasChanges } from "../utils/entries";
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check, Eye, EyeOff, Pencil, Trash2, X, Save, ShieldCheck, History, ChevronDown } from "lucide-react";
 import { Entry, Folder } from "../types";
@@ -276,7 +276,8 @@ function ClipboardBanner({ countdown }: { countdown: number | null }) {
 
 export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders, onUpdated, onDeleted, editTrigger }: Props) {
   const [editing, setEditing] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const [revealedId, setRevealedId] = useState<string | null>(null);
+  const showPassword = revealedId === entry.id;
   const [form, setForm] = useState({ ...entry });
   const [error, setError] = useState("");
 
@@ -299,6 +300,7 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
 
   // Reset form when entry changes
   useEffect(() => {
+    setRevealedId(null);
     setForm({ ...entry });
     setEditing(false);
     setError("");
@@ -308,10 +310,10 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
   const handleSave = async () => {
     setError("");
     if (!form.name.trim() || !form.password.trim()) {
-      setError("Name and password are required.");
+      setError("Name and protected content are required.");
       return;
     }
-    if (!form.email.trim() && !form.username?.trim()) {
+    if (!form.category && !form.email.trim() && !form.username?.trim()) {
       setError("Enter an email or a username.");
       return;
     }
@@ -321,6 +323,7 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
       const saved = await updateEntry({
         id: entry.id,
         name: form.name,
+        info: { category: form.category?.trim() || "", tags: form.tags?.trim() || "" },
         username: form.username || undefined,
         email: form.email,
         password: form.password,
@@ -443,7 +446,17 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
             </div>
           </div>
 
-          {/* Username */}
+          <div className="field-row item-meta">
+            <span className="field-label-col">Type</span>
+            <div className="field-body">{entry.category || "Login"}</div>
+          </div>
+          <div className="field-row item-meta">
+            <span className="field-label-col">Tags</span>
+            <div className="field-body">{editing
+              ? <input placeholder="Work, travel" value={form.tags ?? ""} onChange={e => setForm({...form, tags: e.target.value})} />
+              : entry.tags || "None"}</div>
+          </div>
+          {!entry.category && <>
           <div className={`field-row${editing ? " editing" : ""}`}>
             <span className="field-label-col">Username</span>
             <div className="field-divider-v" />
@@ -473,19 +486,21 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
             </div>
           </div>
 
-          {/* Password */}
+          </>}
           <div className={`field-row${editing ? " editing" : ""}`}>
-            <span className="field-label-col">Password</span>
+            <span className="field-label-col">{secretLabel(entry.category)}</span>
             <div className="field-divider-v" />
             <div className="field-body" {...tapToCopy("password", entry.password)}>
               {editing
-                ? <PasswordInput value={form.password} onChange={(v) => setForm({ ...form, password: v })} />
+                ? secretLabel(entry.category) === "Content"
+                  ? <textarea rows={5} spellCheck={false} value={form.password} onChange={e => setForm({...form, password: e.target.value})} />
+                  : <PasswordInput value={form.password} onChange={(v) => setForm({ ...form, password: v })} />
                 : <>
-                    <span className="field-val mono">
+                    <span className="field-val mono protected-content">
                       {showPassword ? entry.password : "●".repeat(Math.min(entry.password.length, 20))}
                     </span>
-                    <StrengthBars score={strength} />
-                    <button className="btn-action" onClick={(e) => { e.stopPropagation(); setShowPassword(!showPassword); }} title={showPassword ? "Hide" : "Show"}>
+                    {!entry.category && <StrengthBars score={strength} />}
+                    <button className="btn-action" onClick={(e) => { e.stopPropagation(); setRevealedId(showPassword ? null : entry.id); }} title={showPassword ? "Hide" : "Show"}>
                       {showPassword ? <EyeOff size={12} strokeWidth={2} /> : <Eye size={12} strokeWidth={2} />}
                     </button>
                     <CopyBtn id="password" value={entry.password} copied={copied} onCopy={copy} />
@@ -526,7 +541,7 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
             </div>
           </div>
 
-          {/* TOTP */}
+          {!entry.category && <>
           <div className={`field-row${editing ? " editing" : ""}`}>
             <span className="field-label-col" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
               <ShieldCheck size={10} strokeWidth={2.5} style={{ flexShrink: 0 }} />
@@ -547,7 +562,7 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
             </div>
           </div>
 
-          {/* Folder */}
+          </>}
           {folders.length > 0 && (
             <div className={`field-row${editing ? " editing" : ""}`}>
               <span className="field-label-col">Folder</span>
@@ -567,7 +582,7 @@ export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders
         </div>
 
         {!editing && (
-          <PasswordHistory entry={entry} copied={copied} onCopy={copy} onRestore={handleRestore} />
+          !entry.category && <PasswordHistory entry={entry} copied={copied} onCopy={copy} onRestore={handleRestore} />
         )}
 
         {error && <p className="error" style={{ marginTop: "12px" }}>{error}</p>}

@@ -512,7 +512,61 @@ pub fn join_vault_bytes(bytes: &[u8], password: &str, data: &mut VaultData) -> R
     Ok(key)
 }
 
-/// Adds a new entry and saves the vault.
+// Keep the login wire format readable by previous builds. The item type
+// and tags are separate clocked fields so unrelated edits can merge.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemInfo {
+    pub category: String,
+    pub tags: String,
+}
+
+fn item_info(data: &VaultData, id: &str) -> ItemInfo {
+    let read = |key| flag(data, id, key).and_then(|v| v[1].as_str()).unwrap_or("").to_string();
+    ItemInfo { category: read("vault_category"), tags: read("vault_tags") }
+}
+
+fn listed(data: &VaultData, entry: Entry) -> ListedEntry {
+    ListedEntry {
+        info: item_info(data, &entry.id),
+        favorite: enabled(data, &entry.id, FAVORITE),
+        entry,
+    }
+}
+
+pub fn save_item(key: &[u8; 32], data: &mut VaultData, id: Option<String>, fields: Fields,
+                 info: Option<ItemInfo>) -> Result<ListedEntry, String> {
+    let mut next = data.clone();
+    let id = match id {
+        Some(id) => {
+            if enabled(data, &id, TRASH) { return Err("Restore this item before editing.".into()); }
+            next.update_entry(&id, fields, now())?;
+            id
+        }
+        None => {
+            let id = Uuid::new_v4().to_string();
+            next.add_entry(id.clone(), fields, now())?;
+            id
+        }
+    };
+    if let Some(info) = info {
+        let previous = item_info(&next, &id);
+        for (field, old, value) in [
+            ("vault_category", previous.category, info.category),
+            ("vault_tags", previous.tags, info.tags),
+        ] {
+            if value == old { continue; }
+            let rev = revision(&next, &id, field, now());
+            next.entries.get_mut(&id).ok_or("Entry not found")?.extra
+                .insert(field.into(), serde_json::json!([rev, value]));
+        }
+    }
+    save_vault(key, &mut next)?;
+    *data = next;
+    data.entry_view(&id).map(|entry| listed(data, entry)).ok_or_else(|| "Entry not found".into())
+}
+
+#[cfg(test)]
 pub fn add_entry(
     key: &[u8; 32],
     data: &mut VaultData,
@@ -526,16 +580,14 @@ pub fn add_entry(
     totp_secret: Option<String>,
 ) -> Result<Entry, String> {
     let fields = Fields { name, username, email, password, url, notes, folder_id, totp_secret };
-    let id = Uuid::new_v4().to_string();
-    data.add_entry(id.clone(), fields, now())?;
-    save_vault(key, data)?;
-    data.entry_view(&id).ok_or_else(|| "Entry not found".into())
+    save_item(key, data, None, fields, None).map(|item| item.entry)
 }
 
 /// Saves the edit form for an entry and returns the entry as it now
 /// stands. Only the fields that changed are written, so an edit made on
 /// another device to a different field survives; a changed password moves
 /// the old one into history.
+#[cfg(test)]
 pub fn update_entry(
     key: &[u8; 32],
     data: &mut VaultData,
@@ -550,10 +602,7 @@ pub fn update_entry(
     totp_secret: Option<String>,
 ) -> Result<Entry, String> {
     let fields = Fields { name, username, email, password, url, notes, folder_id, totp_secret };
-    data.update_entry(id, fields, now())?;
-    save_vault(key, data)?;
-    // After the save, which may have merged in another device's edits
-    data.entry_view(id).ok_or_else(|| "Entry not found".into())
+    save_item(key, data, Some(id.into()), fields, None).map(|item| item.entry)
 }
 
 /// Adds a new folder and saves the vault.
@@ -591,6 +640,13 @@ fn flag<'a>(data: &'a VaultData, id: &str, field: &str) -> Option<&'a Value> {
     data.entries.get(id)?.extra.get(field)
 }
 
+fn revision(data: &VaultData, id: &str, field: &str, stamp: Hlc) -> String {
+    let prior = flag(data, id, field).and_then(|v| v[0].as_str())
+        .and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let revision = stamp.wall_ms.max(prior.saturating_add(1));
+    format!("{revision:020}")
+}
+
 fn enabled(data: &VaultData, id: &str, field: &str) -> bool {
     flag(data, id, field).and_then(|v| v[2].as_bool()).unwrap_or(false)
 }
@@ -600,12 +656,14 @@ pub struct ListedEntry {
     #[serde(flatten)]
     pub entry: Entry,
     pub favorite: bool,
+    #[serde(flatten)]
+    pub info: ItemInfo,
 }
 
 pub fn active_entries(data: &VaultData) -> Vec<ListedEntry> {
     data.entry_views().into_iter()
         .filter(|e| !enabled(data, &e.id, TRASH))
-        .map(|entry| ListedEntry { favorite: enabled(data, &entry.id, FAVORITE), entry })
+        .map(|entry| listed(data, entry))
         .collect()
 }
 
@@ -642,10 +700,7 @@ pub fn change_entry(key: &[u8; 32], data: &mut VaultData, id: &str, action: Entr
     } else {
         let field = if matches!(action, Trash | Restore) { TRASH } else { FAVORITE };
         let stamp = now();
-        let prior = flag(data, id, field).and_then(|v| v[0].as_str())
-            .and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        let revision = stamp.wall_ms.max(prior.saturating_add(1));
-        let value = serde_json::json!([format!("{revision:020}"), stamp.secs(), matches!(action, Favorite | Trash)]);
+        let value = serde_json::json!([revision(data, id, field, stamp), stamp.secs(), matches!(action, Favorite | Trash)]);
         next.entries.get_mut(id).ok_or("Entry not found")?.extra.insert(field.into(), value);
         save_vault(key, &mut next)?;
     }
@@ -698,6 +753,58 @@ pub fn import_csv_logins(
         save_vault(key, data)?;
     }
     Ok(count)
+}
+
+#[derive(serde::Serialize)]
+pub struct BackupStatus {
+    pub directory: String,
+    pub latest: Option<u64>,
+    pub count: usize,
+}
+
+#[cfg(any(windows, test))]
+pub fn before_update(key: &[u8; 32], dir: &Path) -> Result<(), String> {
+    let bytes = read_vault_file(&vault_path()?)?;
+    if !opens_with(&bytes, key)? { return Err(KEY_CHANGED.into()); }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let target = dir.join("before-update.enc");
+    write_vault_file(&target, &bytes)?;
+    if fs::read(&target).map_err(|e| e.to_string())? != bytes {
+        return Err("Could not verify the pre-update backup.".into());
+    }
+    Ok(())
+}
+
+pub fn snapshots(key: &[u8; 32], dir: &Path, interval: Option<u64>, keep: usize, time: u64) -> Result<BackupStatus, String> {
+    if ![7, 14, 30].contains(&keep) { return Err("Invalid retention".into()); }
+    let mut files = Vec::new();
+    if dir.try_exists().map_err(|e| e.to_string())? {
+        for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            if !item.file_type().map_err(|e| e.to_string())?.is_file() { continue; }
+            let name = item.file_name();
+            let Some(stamp) = name.to_str().and_then(|n| n.strip_prefix("snapshot-"))
+                .and_then(|n| n.strip_suffix(".enc")).and_then(|n| n.parse::<u64>().ok()) else { continue };
+            files.push((stamp, item.path()));
+        }
+    }
+    files.sort_by_key(|f| f.0);
+    let last = files.last().map(|f| f.0);
+    if interval.is_some_and(|delay| last.is_none_or(|t| time > t && time - t >= delay)) {
+        let bytes = read_vault_file(&vault_path()?)?;
+        if !opens_with(&bytes, key)? { return Err(KEY_CHANGED.into()); }
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let target = dir.join(format!("snapshot-{time}.enc"));
+        write_vault_file(&target, &bytes)?;
+        if fs::read(&target).map_err(|e| e.to_string())? != bytes {
+            return Err("Backup verification failed".into());
+        }
+        files.push((time, target));
+        for (_, old) in files.drain(..files.len().saturating_sub(keep)) {
+            fs::remove_file(old).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(BackupStatus { directory: dir.display().to_string(), latest: files.last().map(|f| f.0), count: files.len() })
 }
 
 /// Copies the encrypted vault file to the given destination path.
@@ -870,6 +977,36 @@ mod tests {
         assert_eq!(data2.entry_views().len(), 1);
         assert_eq!(data2.entry_views()[0].name, "GitHub");
         assert_eq!(data2.entry_views()[0].email, "user@example.com");
+    }
+
+    #[test]
+    fn scheduled_backups_and_item_metadata() {
+        let _g = vault_test();
+        create_vault("password").unwrap();
+        let (key, mut data) = unlock_vault("password").unwrap();
+        let info = ItemInfo { category: "Secure note".into(), tags: "work, travel".into() };
+        let item = save_item(&key, &mut data, None, fields("note", "private"), Some(info.clone())).unwrap();
+        let (_, reopened) = unlock_vault("password").unwrap();
+        assert_eq!(item_info(&reopened, &item.entry.id), info);
+        let wire = serde_json::to_value(&active_entries(&reopened)[0]).unwrap();
+        assert_eq!(wire["category"], "Secure note");
+        assert_eq!(wire["tags"], "work, travel");
+        let dir = temp_file(&Uuid::new_v4().to_string());
+        before_update(&key, &dir).unwrap();
+        let saved = fs::read(dir.join("before-update.enc")).unwrap();
+        assert!(opens_with(&saved, &key).unwrap());
+        assert!(before_update(&[0; 32], &dir).is_err());
+        assert_eq!(fs::read(dir.join("before-update.enc")).unwrap(), saved);
+        let first = snapshots(&key, &dir, Some(100), 7, 100).unwrap();
+        assert_eq!(first.latest, Some(100));
+        assert_eq!(snapshots(&key, &dir, Some(100), 7, 101).unwrap().count, 1);
+        fs::write(dir.join("other.enc"), b"unrelated").unwrap();
+        for t in 2..=9 { snapshots(&key, &dir, Some(100), 7, t * 100).unwrap(); }
+        assert_eq!(snapshots(&key, &dir, None, 7, 9999).unwrap().count, 7);
+        assert!(!dir.join("snapshot-100.enc").exists());
+        assert!(dir.join("other.enc").exists());
+        assert!(opens_with(&fs::read(dir.join("snapshot-900.enc")).unwrap(), &key).unwrap());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

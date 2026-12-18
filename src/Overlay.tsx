@@ -428,7 +428,7 @@ export default function Overlay() {
     }
   };
 
-  const filtered = searchEntries(entries, folders, search)
+  const filtered = searchEntries(entries.filter(e => !e.category), folders, search)
     .sort((a, b) => frecency(b) - frecency(a));
 
   const openEntry = (entry: Entry) => setSelectedEntry(entry);
@@ -559,7 +559,7 @@ export default function Overlay() {
                       {entry.name}
                     </div>
                     <div style={{ color: "var(--muted)", fontSize: "11.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {entry.email || entry.username}
+                      {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && "Name only - "}{entry.email || entry.username}
                     </div>
                   </div>
                   {entry.totp_secret && <TotpBadge secret={entry.totp_secret} />}

@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { UpdateProvider } from "./components/Updates";
 import App from "./App";
 import Overlay from "./Overlay";
 import "@fontsource/inter/300.css";
@@ -13,6 +14,6 @@ const isOverlay = getCurrentWindow().label === "overlay";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {isOverlay ? <Overlay /> : <App />}
+    {isOverlay ? <Overlay /> : <UpdateProvider><App /></UpdateProvider>}
   </React.StrictMode>
 );

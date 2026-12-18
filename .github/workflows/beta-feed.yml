@@ -1,0 +1,24 @@
+name: Refresh Windows preview channel
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+concurrency: vault-preview
+jobs:
+  preview:
+    if: startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Point the preview feed at the published Windows update
+        run: |
+          gh release download "$TAG" --pattern latest.json
+          jq -e --arg tag "$TAG" '("v" + .version) == $tag' latest.json
+          if ! gh release view beta >/dev/null 2>&1; then
+            gh release create beta --prerelease --title "Vault preview feed" --notes "Update metadata for preview installations."
+          fi
+          gh release upload beta latest.json --clobber

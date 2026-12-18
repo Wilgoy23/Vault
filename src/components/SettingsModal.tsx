@@ -7,6 +7,8 @@ import MasterPasswordMeter from "./MasterPasswordMeter";
 import ConfirmDialog from "./ConfirmDialog";
 import WebDavForm, { boxStyle } from "./WebDavForm";
 import { useIsMobile } from "../utils/platform";
+import { UpdateSettings, useSettingsUpdateGuard } from "./Updates";
+import { BackupSettings } from "./Backups";
 import { useVaultList } from "../utils/useVaultList";
 
 type Page = "appearance" | "security" | "sync" | "vaults" | "data" | "general";
@@ -116,6 +118,7 @@ export default function SettingsModal({
   const pages = PAGES.filter((p) => !p.desktopOnly || !isMobile);
   // A desktop-only page remembered from before the platform was known
   const current = pages.some((p) => p.id === page) ? page : "appearance";
+  useSettingsUpdateGuard(current !== "general");
 
   useEffect(() => {
     if (confirmImport) return; // the confirm dialog handles its own Escape
@@ -312,6 +315,8 @@ export default function SettingsModal({
 
               <Divider />
 
+              <UpdateSettings />
+              <Divider />
               <Section icon={<Keyboard size={13} strokeWidth={2} />} label="Shortcuts">
                 <Row label="Open overlay">
                   <KeybindRecorder value={shortcut} onChange={onShortcutChange} />
@@ -334,6 +339,7 @@ export default function SettingsModal({
             </Row>
             {exportStatus && <p style={{ margin: "0 0 12px", fontSize: "12px", color: "var(--success)" }}>{exportStatus}</p>}
             {importError && <p className="error" style={{ margin: "0 0 12px", fontSize: "12px" }}>{importError}</p>}
+            {!isMobile && <BackupSettings />}
             <CsvImportRow onImported={onCsvImported} />
           </Section>
           )}

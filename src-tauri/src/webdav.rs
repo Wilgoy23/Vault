@@ -211,6 +211,8 @@ pub fn spawn(app: AppHandle) {
 /// Brings the open vault and the server into step, if it syncs through one.
 /// Returns without doing anything while locked.
 pub fn sync_now(app: &AppHandle, recheck: bool) {
+    #[cfg(windows)]
+    let Ok(_sync) = crate::updater::SYNC.try_read() else { return };
     let Some(sync) = app.try_state::<WebDavSync>() else { return };
     if sync.store.lock().unwrap().is_none() {
         return;

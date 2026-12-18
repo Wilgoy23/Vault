@@ -54,7 +54,7 @@ pub fn is_enabled() -> bool {
 /// Writes the snapshot and registers its logins with iOS. Also how AutoFill
 /// is turned on.
 pub fn publish(data: &VaultData) -> Result<(), String> {
-    let entries: Vec<_> = crate::vault::active_entries(data).into_iter().map(|item| item.entry).collect();
+    let entries: Vec<_> = crate::vault::active_entries(data).into_iter().filter(|item| item.info.category.is_empty()).map(|item| item.entry).collect();
     let snapshot = Snapshot {
         entries: entries
             .iter()

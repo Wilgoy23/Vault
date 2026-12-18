@@ -133,11 +133,12 @@ function Section({ icon, title, count, tone, children, empty }: {
   );
 }
 
-export default function SecurityView({ entries, onSelect }: {
+export default function SecurityView({ entries: items, onSelect }: {
   entries: Entry[];
   onSelect: (entry: Entry) => void;
 }) {
   const [filter, setFilter] = useState("All");
+  const entries = useMemo(() => items.filter(e => !e.category), [items]);
   const audit = useMemo(() => runAudit(entries), [entries]);
 
   return (

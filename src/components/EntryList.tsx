@@ -278,7 +278,8 @@ export default function EntryList({
                   whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                   marginTop: "2px", lineHeight: 1.2,
                 }}>
-                  {entry.email || entry.username}
+                  {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && !entry.category && "Name only · "}
+                  {entry.category || entry.email || entry.username}
                 </div>
               </div>
             </div>
@@ -478,8 +479,10 @@ function MobileList({
               </div>
               <div className="m-row-text">
                 <div className="m-row-title">{entry.favorite && <span aria-label="Favorite" style={{ color: "var(--accent)" }}>&#9733; </span>}{entry.name}</div>
-                {(entry.email || entry.username) && (
-                  <div className="m-row-sub">{entry.email || entry.username}</div>
+                {(entry.category || entry.email || entry.username) && (
+                  <div className="m-row-sub">
+                    {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && !entry.category && "Name only · "}
+                    {entry.category || entry.email || entry.username}</div>
                 )}
               </div>
               <ChevronRight size={18} strokeWidth={2} className="m-row-chevron" />

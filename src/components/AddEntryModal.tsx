@@ -1,4 +1,4 @@
-import { hasChanges } from "../utils/entries";
+import { secretLabel, hasChanges } from "../utils/entries";
 import { useEffect, useMemo, useState } from "react";
 import { X, ShieldCheck } from "lucide-react";
 import { addEntry } from "../api";
@@ -25,9 +25,10 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
     [entries]
   );
   const [form, setForm] = useState({
-    name: "", username: "", email: "", password: "", url: "", notes: "",
+    category: "", tags: "", name: "", username: "", email: "", password: "", url: "", notes: "",
     folder_id: defaultFolderId ?? "", totp_secret: "",
   });
+  const [custom, setCustom] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const dirty = hasChanges(form, { folder_id: defaultFolderId });
@@ -53,11 +54,15 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (!form.name.trim() || !form.password.trim()) {
-      setError("Name and password are required.");
+    if (custom && (!form.category.trim() || form.category.trim().toLowerCase() === "login")) {
+      setError("Choose a custom type name other than Login.");
       return;
     }
-    if (!form.email.trim() && !form.username.trim()) {
+    if (!form.name.trim() || !form.password.trim()) {
+      setError("Name and protected content are required.");
+      return;
+    }
+    if (!form.category && !form.email.trim() && !form.username.trim()) {
       setError("Enter an email or a username.");
       return;
     }
@@ -65,13 +70,14 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
     try {
       const entry = await addEntry({
         name: form.name,
-        username: form.username || undefined,
-        email: form.email,
+        info: { category: form.category?.trim() || "", tags: form.tags?.trim() || "" },
+        username: form.category ? undefined : form.username || undefined,
+        email: form.category ? "" : form.email,
         password: form.password,
         url: form.url || undefined,
         notes: form.notes || undefined,
         folderId: form.folder_id || undefined,
-        totpSecret: form.totp_secret || undefined,
+        totpSecret: form.category ? undefined : form.totp_secret || undefined,
       });
       onAdded(entry);
     } catch (err: any) {
@@ -119,11 +125,21 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
           onSubmit={handleSubmit}
           style={{ display: "flex", flexDirection: "column", gap: "14px", padding: "18px 20px 20px", overflowY: "auto" }}
         >
+          <label style={labelStyle}>Item type
+            <select value={custom ? "custom" : form.category} onChange={e => {
+              setCustom(e.target.value === "custom");
+              setForm({ ...form, category: e.target.value === "custom" ? "" : e.target.value });
+            }}>
+              <option value="">Login</option><option>Secure note</option><option>Wi-Fi</option>
+              <option>Software license</option><option value="custom">Custom</option>
+            </select>
+          </label>
+          {custom && <input aria-label="Custom type" placeholder="Type name" maxLength={48} value={form.category} onChange={set("category")} />}
           <div>
             <label style={labelStyle}>Name</label>
             <input placeholder="e.g. GitHub" value={form.name} onChange={set("name")} autoFocus />
           </div>
-          <div>
+          {!custom && !form.category && <><div>
             <label style={labelStyle}>Username <span style={{ opacity: 0.5, fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>(optional)</span></label>
             <input placeholder="Username" value={form.username} onChange={set("username")} list="username-suggestions" autoComplete="off" />
             {usernameSuggestions.length > 0 && (
@@ -141,9 +157,12 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
               </datalist>
             )}
           </div>
+          </>}
           <div>
-            <label style={labelStyle}>Password</label>
-            <PasswordInput value={form.password} onChange={(v) => setForm({ ...form, password: v })} />
+            <label style={labelStyle}>{secretLabel(custom ? "custom" : form.category)}</label>
+            {custom || form.category === "Secure note"
+              ? <textarea rows={5} spellCheck={false} value={form.password} onChange={set("password")} />
+              : <PasswordInput value={form.password} onChange={(v) => setForm({ ...form, password: v })} />}
           </div>
           <div>
             <label style={labelStyle}>URL <span style={{ opacity: 0.5, fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>(optional)</span></label>
@@ -153,7 +172,7 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
             <label style={labelStyle}>Notes <span style={{ opacity: 0.5, fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>(optional)</span></label>
             <textarea placeholder="Notes…" value={form.notes} onChange={set("notes")} rows={2} style={{ resize: "vertical" }} />
           </div>
-          <div>
+          {!custom && !form.category && <div>
             <label style={labelStyle}>
               <ShieldCheck size={11} strokeWidth={2.5} style={{ display: "inline", verticalAlign: "middle", marginRight: "4px" }} />
               2FA secret <span style={{ opacity: 0.5, fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>(optional)</span>
@@ -167,6 +186,8 @@ export default function AddEntryModal({ onDirty, folders, entries = [], defaultF
               }
             />
           </div>
+          }
+          <label style={labelStyle}>Tags<input placeholder="Work, travel" value={form.tags} onChange={set("tags")} /></label>
           {folders.length > 0 && (
             <div>
               <label style={labelStyle}>Folder</label>

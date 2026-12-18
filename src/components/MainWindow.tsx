@@ -4,6 +4,9 @@ import { Collection, collectEntries } from "../utils/entries";
 import SyncIndicator from "./SyncIndicator";
 import { searchEntries } from "../utils/entries";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useBackups } from "./Backups";
+import { tagsOf } from "../utils/entries";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Plus, Lock, Settings, ShieldCheck, ArrowLeft, ChevronLeft, KeyRound } from "lucide-react";
 import { useIsMobile } from "../utils/platform";
@@ -14,6 +17,7 @@ import { Entry, Folder } from "../types";
 import EntryList from "./EntryList";
 import EntryDetail from "./EntryDetail";
 import AddEntryModal from "./AddEntryModal";
+import { useUpdateGuard } from "./Updates";
 import SettingsModal from "./SettingsModal";
 import SecurityView from "./SecurityView";
 import UndoToast from "./UndoToast";
@@ -71,6 +75,10 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   const [collection, setCollection] = useState<Collection>("all");
   const [sheet, setSheet] = useState<"commands" | "trash" | null>(null);
   const [notice, setNotice] = useState("");
+  useBackups(isMobile ? undefined : vaults?.active, setNotice);
+  const [typeFilter, setTypeFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const clearFilters = () => { setTypeFilter(""); setTagFilter(""); };
   const [loadFailed, setLoadFailed] = useState(false);
   const reload = async () => {
     try {
@@ -87,6 +95,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   const [addDirty, setAddDirty] = useState(false);
   const [editDirty, setEditDirty] = useState(false);
   const [pending, setPending] = useState<(() => void) | null>(null);
+  useUpdateGuard(Boolean(editDirty || showAdd || pending || sheet || undoToast));
   const discardDialog = useRef<HTMLDialogElement>(null);
   const guard = (action: () => void) => {
     if (showAdd ? addDirty : editDirty) {
@@ -107,9 +116,31 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   useBackLayer(isMobile && !showAdd && !showSettings && !showSecurity && !!selected && !pending, () => selectEntry(null));
   useBackLayer(isMobile && !!pending, () => discardDialog.current?.close());
 
+  const [lookup, setLookup] = useState("");
+  useEffect(() => {
+    const receive = async () => {
+      const host = await invoke<string | null>("take_lookup");
+      if (host) setLookup(host);
+    };
+    const off = listen("site-lookup", receive);
+    void off.then(receive);
+    return () => { void off.then(stop => stop()); };
+  }, []);
+  useEffect(() => {
+    if (!lookup || editDirty || showAdd || showSettings || sheet || pending) return;
+    setSelected(null);
+    setShowSecurity(false);
+    setActiveFolder(null);
+    setCollection("all");
+    clearFilters();
+    setSearch("site:" + lookup);
+    setLookup("");
+  }, [lookup, editDirty, showAdd, showSettings, sheet, pending]);
+
   const filteredEntries = useMemo(
-    () => collectEntries(searchEntries(entries, folders, search, activeFolder), collection),
-    [entries, folders, search, activeFolder, collection]
+    () => collectEntries(searchEntries(entries, folders, search, activeFolder), collection)
+      .filter(e => (!typeFilter || (e.category || "Login") === typeFilter) && (!tagFilter || tagsOf(e).includes(tagFilter))),
+    [entries, folders, search, activeFolder, collection, typeFilter, tagFilter]
   );
 
   useEffect(() => {
@@ -235,7 +266,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     setEntries((prev) => [...prev, entry]);
     if (!editDirty) {
       setCollection("all");
-      setSearch("");
+      setSearch(""); clearFilters();
       setActiveFolder(entry.folder_id ?? null);
       setSelected(entry);
     }
@@ -247,7 +278,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   const handleAuditSelect = (entry: Entry) => {
     setCollection("all");
     setActiveFolder(null);
-    setSearch("");
+    setSearch(""); clearFilters();
     setSelected(entry);
     setShowSecurity(false);
   };
@@ -361,19 +392,19 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     setShowSecurity(false);
     setSelected(null);
     setCollection(value);
-    setSearch("");
+    setSearch(""); clearFilters();
     setActiveFolder(null);
   });
   const openTrash = async () => {
     await commitPendingDelete();
     setSheet("trash");
   };
-  const empty = search ? "No matches. Try another search."
+  const empty = search || typeFilter || tagFilter ? "No matches. Try another search."
     : activeFolder ? "No matching entries in this folder."
-    : collection === "favorites" ? "Star a login to see it here."
-    : collection === "recent" ? "Logins appear here after you copy a credential."
+    : collection === "favorites" ? "Star an item to see it here."
+    : collection === "recent" ? "Items appear here after you copy a credential."
     : entries.length ? "No matching entries." : "Add your first login to get started.";
-  const tools = (
+  const tools = (<>
     <div className="collection-tools">
       <select aria-label="View entries" value={collection} onChange={e => chooseCollection(e.target.value as Collection)}>
         <option value="all">All entries</option>
@@ -383,7 +414,17 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
       <button className="btn-icon" title="Trash" onClick={openTrash}><Trash2 size={16}/></button>
       <button className="btn-icon" title="Commands (Ctrl+K)" onClick={() => setSheet("commands")}><Command size={16}/></button>
     </div>
-  );
+    <div className="collection-tools">
+      <select aria-label="Filter by type" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+        <option value="">All types</option>
+        {[...new Set(entries.map(e => e.category || "Login").concat(typeFilter).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}
+      </select>
+      <select aria-label="Filter by tag" value={tagFilter} onChange={e => setTagFilter(e.target.value)}>
+        <option value="">All tags</option>
+        {[...new Set(entries.flatMap(tagsOf).concat(tagFilter).filter(Boolean))].sort().map(t => <option key={t} value={t}>#{t}</option>)}
+      </select>
+    </div>
+  </>);
   const overlays = (
     <>
         {sheet === "trash" && <Trash close={() => setSheet(null)} refresh={reload} />}

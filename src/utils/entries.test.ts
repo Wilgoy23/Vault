@@ -52,3 +52,29 @@ describe("entry collections", () => {
     expect(collectEntries(searchEntries(all, folders, "missing"), "favorites")).toEqual([]);
   });
 });
+
+it("combines exact tags and item types without searching content", () => {
+  const note = { ...entry, category: "Secure note", tags: "Work, #UK travel" };
+  expect(searchEntries([note], [], "#uk type:secure-note #work")).toEqual([note]);
+  for (const term of ["#trav", "hidden", "type:login", "site:shop.example.com"])
+    expect(searchEntries([note], [], term)).toEqual([]);
+  expect(hasChanges({tags: "new"}, note)).toBe(true);
+});
+
+it("matches only login URLs with the requested hostname", () => {
+  const matches = searchEntries([entry, ...["shop.example.com.other", "https://shop.example.com@other.org",
+    "https://other.org/shop.example.com", "ftp://shop.example.com"].map(url => ({...entry, url}))],
+    [], "site:SHOP.example.com");
+  expect(matches).toEqual([entry]);
+});
+
+it("ranks exact hosts above whole-name suggestions for URL-less logins", () => {
+  const work = { ...entry, name: "GitHub (Work)", url: undefined };
+  const exact = { ...entry, url: "https://login.github.com" };
+  const candidates = [work, exact, { ...work, name: "GitHubber" }, { ...work, category: "Secure note" },
+    { ...work, url: "https://other.org" }];
+  expect(searchEntries(candidates, [], "site:login.github.com")).toEqual([exact, work]);
+  expect(searchEntries(candidates, [], "site:www.github.co.uk work")).toEqual([work]);
+  expect(searchEntries(candidates, [], "site:github.com.other")).toEqual([]);
+  expect(searchEntries(candidates, [], "site:github-example.com")).toEqual([]);
+});

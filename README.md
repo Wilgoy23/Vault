@@ -246,3 +246,40 @@ cargo test --manifest-path src-tauri/Cargo.toml   # backend
 ## License
 
 MIT
+
+## Item types and search
+
+Choose a type when adding an entry. Custom items have a type name, protected content, optional URL and notes, tags and a folder. Type is fixed after creation. Only logins appear in password health, quick lookup and iOS AutoFill. Upgrade synced devices before creating non-login items because older clients may display them as logins.
+
+Separate tags with spaces or commas. Combine tags, types, folders and search terms, for example `#work type:secure-note`. Browser lookup and `site:github.com` show exact hostnames first. Logins without URLs can also appear as “Name only” suggestions, such as GitHub (Work). Check the domain before using a suggestion. Protected content and notes stay out of search.
+
+## Desktop backups
+
+In Settings under Backup & import, select daily or weekly backups for the current vault on this device. The default is off. Vault checks on unlock and every 15 minutes while unlocked. The next successful backup keeps the newest 7, 14 or 30 copies, including manual snapshots. Disabling the schedule leaves existing files in place. Keep an independent copy elsewhere for device loss.
+
+To restore, use Import with a snapshot from the displayed directory. Import replaces the active vault. Export the current vault first and retain the password used at the time of the snapshot.
+
+## Optional Windows browser lookup
+
+1. Install a build of Vault containing this feature. In PowerShell from the repository root run `.\\Register-VaultLookup.ps1 -VaultExe "C:\\path\\to\\vault.exe"` with the actual installed executable path. This registers the vault-lookup protocol for the current Windows user.
+2. Open `chrome://extensions` or `edge://extensions`, enable developer mode, choose Load unpacked and select the browser-extension directory.
+3. On an HTTP or HTTPS page, click the extension and review the hostname. Choose Find in Vault and allow the browser to open Vault. Unlock if prompted.
+
+The extension passes only the hostname. Any application or website can request a lookup via the registered protocol. Vault does not return results to the caller, copy credentials or fill forms. To remove the integration, remove the extension and delete the registry key HKEY_CURRENT_USER\\Software\\Classes\\vault-lookup only if it still points to your Vault installation.
+
+## Windows updates
+
+After installing the first updater-enabled build, open Settings > General or choose Check for updates from the tray. Vault checks GitHub once per day while unlocked and idle. Turn off automatic checks in General to check manually only. The tray can also check while locked. Unlock and check again to install. Version history records the ten most recent versions opened on this device.
+
+Stable uses the latest published regular release. Beta follows the most recently published preview or stable feed and is intended for NSIS installations. Switching channels never downgrades an installation. Until a release with update metadata is published, checks can report that the channel is unavailable.
+
+Choose Update now to download and verify the installer and its version. Finish edits and let sync complete first. Vault verifies an encrypted copy of the active vault in the backup directory shown in Settings > Backup & import, then locks and starts the installer. Each update replaces before-update.enc independently of scheduled backup retention. If needed, use Import and the master password from that date.
+
+### Publishing a Windows update
+
+1. Back up the dedicated signing key securely outside the repository. Set the GitHub Actions repository secret TAURI_SIGNING_PRIVATE_KEY to the contents of the private key file that pairs with the public key in src-tauri/tauri.conf.json. For password-protected keys, also set TAURI_SIGNING_PRIVATE_KEY_PASSWORD. Keep keys out of commits, issues and logs. Ordinary local builds need no signing key.
+2. Update RELEASE_NOTES.md and push a version tag such as v2.6.1 or v2.7.0-beta.1 with the workflow changes. Windows builds generate a version-bound signature for each installer. CI verifies the package against the embedded public key and checks that a modified copy fails verification.
+3. Review the draft and ensure latest.json and the referenced Windows installer assets are present. Publish the draft manually. Mark beta versions as prereleases. The publication workflow refreshes the beta feed. The repository release assets must be publicly downloadable without authentication.
+4. From a previous updater-enabled installation, check for updates and verify the version, notes, backup and restart using a disposable vault. Confirm that the same version is no longer offered.
+
+Updater signatures are separate from Windows Authenticode. The signing key must remain available for future releases. Replacing it without a transition build would require another manual installation.
