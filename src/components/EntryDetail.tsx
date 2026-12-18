@@ -1,3 +1,4 @@
+import { Star } from "lucide-react";
 import { hasChanges } from "../utils/entries";
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check, Eye, EyeOff, Pencil, Trash2, X, Save, ShieldCheck, History, ChevronDown } from "lucide-react";
@@ -10,6 +11,7 @@ import { useIsMobile } from "../utils/platform";
 import TotpSecretInput from "./TotpSecretInput";
 
 interface Props {
+  onFavorite: (entry: Entry) => void;
   onDirty: (dirty: boolean) => void;
   guard: (action: () => void) => void;
   entry: Entry;
@@ -272,7 +274,7 @@ function ClipboardBanner({ countdown }: { countdown: number | null }) {
   );
 }
 
-export default function EntryDetail({ onDirty, guard, entry, folders, onUpdated, onDeleted, editTrigger }: Props) {
+export default function EntryDetail({ onFavorite, onDirty, guard, entry, folders, onUpdated, onDeleted, editTrigger }: Props) {
   const [editing, setEditing] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [form, setForm] = useState({ ...entry });
@@ -391,13 +393,18 @@ export default function EntryDetail({ onDirty, guard, entry, folders, onUpdated,
           <div style={{ display: "flex", gap: "5px" }}>
             {!editing ? (
               <>
+                <button className="btn-icon" aria-pressed={!!entry.favorite}
+                  title={entry.favorite ? "Remove from favorites" : "Add to favorites"}
+                  onClick={() => onFavorite(entry)}>
+                  <Star size={16} fill={entry.favorite ? "var(--accent)" : "none"} />
+                </button>
                 <button className="btn-icon" onClick={() => { setEditing(true); setConfirmDelete(false); setForm({ ...entry }); }} title="Edit (E)">
                   <Pencil size={14} strokeWidth={2} />
                 </button>
                 <button
                   className={`btn-icon ${confirmDelete ? "danger" : ""}`}
                   onClick={handleDelete}
-                  title={confirmDelete ? "Click again to confirm" : "Delete"}
+                  title={confirmDelete ? "Click again to move to trash" : "Move to trash"}
                   style={{ color: confirmDelete ? "var(--danger)" : undefined }}
                 >
                   <Trash2 size={14} strokeWidth={2} />

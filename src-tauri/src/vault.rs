@@ -582,6 +582,77 @@ pub fn mark_entry_used(key: &[u8; 32], data: &mut VaultData, id: &str) -> Result
     save_vault(key, data)
 }
 
+// Unknown fields merge by lexicographic JSON order. A fixed-width revision
+// first makes later edits win, including a restore after a clock rollback.
+const FAVORITE: &str = "vault_favorite";
+const TRASH: &str = "vault_trash";
+
+fn flag<'a>(data: &'a VaultData, id: &str, field: &str) -> Option<&'a Value> {
+    data.entries.get(id)?.extra.get(field)
+}
+
+fn enabled(data: &VaultData, id: &str, field: &str) -> bool {
+    flag(data, id, field).and_then(|v| v[2].as_bool()).unwrap_or(false)
+}
+
+#[derive(serde::Serialize)]
+pub struct ListedEntry {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub favorite: bool,
+}
+
+pub fn active_entries(data: &VaultData) -> Vec<ListedEntry> {
+    data.entry_views().into_iter()
+        .filter(|e| !enabled(data, &e.id, TRASH))
+        .map(|entry| ListedEntry { favorite: enabled(data, &entry.id, FAVORITE), entry })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+pub struct TrashItem {
+    pub id: String,
+    pub name: String,
+    pub deleted_at: u64,
+}
+
+pub fn trash_items(data: &VaultData) -> Vec<TrashItem> {
+    data.entry_views().iter().filter(|e| enabled(data, &e.id, TRASH))
+        .map(|e| TrashItem {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            deleted_at: flag(data, &e.id, TRASH).and_then(|v| v[1].as_u64()).unwrap_or(0),
+        }).collect()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryAction { Favorite, Unfavorite, Trash, Restore, Purge }
+
+pub fn change_entry(key: &[u8; 32], data: &mut VaultData, id: &str, action: EntryAction) -> Result<(), String> {
+    use EntryAction::*;
+    let trashed = enabled(data, id, TRASH);
+    if trashed != matches!(action, Restore | Purge) {
+        return Err("Entry changed. Refresh the vault and try again.".into());
+    }
+    // Commit only after persistence succeeds, so a failed write is reversible.
+    let mut next = data.clone();
+    if matches!(action, Purge) {
+        delete_entry(key, &mut next, id)?;
+    } else {
+        let field = if matches!(action, Trash | Restore) { TRASH } else { FAVORITE };
+        let stamp = now();
+        let prior = flag(data, id, field).and_then(|v| v[0].as_str())
+            .and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let revision = stamp.wall_ms.max(prior.saturating_add(1));
+        let value = serde_json::json!([format!("{revision:020}"), stamp.secs(), matches!(action, Favorite | Trash)]);
+        next.entries.get_mut(id).ok_or("Entry not found")?.extra.insert(field.into(), value);
+        save_vault(key, &mut next)?;
+    }
+    *data = next;
+    Ok(())
+}
+
 /// Deletes an entry by id and saves the vault. The delete is final: the
 /// entry and its passwords leave the file on every device.
 pub fn delete_entry(key: &[u8; 32], data: &mut VaultData, id: &str) -> Result<(), String> {
@@ -799,6 +870,30 @@ mod tests {
         assert_eq!(data2.entry_views().len(), 1);
         assert_eq!(data2.entry_views()[0].name, "GitHub");
         assert_eq!(data2.entry_views()[0].email, "user@example.com");
+    }
+
+    #[test]
+    fn favorite_trash_restore_and_purge() {
+        use EntryAction::*;
+        let _g = vault_test();
+        create_vault("password").unwrap();
+        let (key, mut data) = unlock_vault("password").unwrap();
+        let id = sample_entry(&key, &mut data, "Test", "pass").id.clone();
+        assert!(change_entry(&key, &mut data, &id, Purge).is_err());
+        change_entry(&key, &mut data, &id, Favorite).unwrap();
+        change_entry(&key, &mut data, &id, Trash).unwrap();
+        let (_, mut data) = unlock_vault("password").unwrap();
+        assert!(active_entries(&data).is_empty());
+        assert_eq!(trash_items(&data)[0].name, "Test");
+        let stale = data.clone();
+        change_entry(&key, &mut data, &id, Restore).unwrap();
+        data.merge(stale);
+        assert!(active_entries(&data)[0].favorite);
+        change_entry(&key, &mut data, &id, Unfavorite).unwrap();
+        assert!(!active_entries(&data)[0].favorite);
+        change_entry(&key, &mut data, &id, Trash).unwrap();
+        change_entry(&key, &mut data, &id, Purge).unwrap();
+        assert!(unlock_vault("password").unwrap().1.entry_view(&id).is_none());
     }
 
     #[test]

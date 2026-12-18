@@ -27,7 +27,10 @@ A local, end-to-end encrypted password manager for desktop and mobile, built wit
 - **Password generator**: random passwords, or memorable passphrases built from the EFF short wordlist, with a choice of separator, capitals and digits
 - **Password history**: the last 10 passwords of each entry are kept, and any of them can be shown, copied or restored
 - **Folders**: organise entries into folders, with rename and delete
-- **Undo delete**: deleted entries can be restored from a toast for a few seconds
+- **Favorites and Recently used** show starred logins and logins ordered by the last time a credential was copied. Both views support folder filters and search.
+- **Trash** keeps deleted entries in the encrypted vault until you restore or permanently delete them. Undo is also available for a few seconds. Permanent deletion syncs across devices. Existing backups may still contain the entry. Older builds can display trashed logins as active, so update each device before using Trash.
+- **Commands** opens from the command button or Ctrl+K (Cmd+K on macOS). Type to filter, use the arrow keys to select an action, and press Enter.
+- **Password health** counts affected logins once and lets you filter by reused, weak or older passwords.
 - **Email suggestions**: the email field suggests addresses you have already used
 
 ### Vaults and sync

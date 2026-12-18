@@ -15,6 +15,7 @@ export interface PastPassword {
 }
 
 export interface Entry {
+  favorite?: boolean;
   id: string;
   name: string;
   kind?: EntryKind;

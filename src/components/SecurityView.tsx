@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { KeyRound, ShieldAlert, ShieldCheck, History, Copy } from "lucide-react";
 import { Entry } from "../types";
 import { passwordStrength, STRENGTH_LABELS } from "../utils/password";
@@ -29,9 +29,10 @@ interface Audit {
   /** Entries whose password has not changed in over a year, oldest first */
   stale: Entry[];
   issueCount: number;
+  affected: number;
 }
 
-function runAudit(entries: Entry[]): Audit {
+export function runAudit(entries: Entry[]): Audit {
   const byPassword = new Map<string, Entry[]>();
   for (const e of entries) {
     if (!e.password) continue;
@@ -56,7 +57,8 @@ function runAudit(entries: Entry[]): Audit {
   const issueCount =
     reused.reduce((n, g) => n + g.length, 0) + weak.length + stale.length;
 
-  return { reused, weak, stale, issueCount };
+  const affected = new Set([...reused.flat(), ...weak.map(row => row.entry), ...stale].map(e => e.id)).size;
+  return { reused, weak, stale, issueCount, affected };
 }
 
 function ageLabel(updatedAt: number): string {
@@ -135,6 +137,7 @@ export default function SecurityView({ entries, onSelect }: {
   entries: Entry[];
   onSelect: (entry: Entry) => void;
 }) {
+  const [filter, setFilter] = useState("All");
   const audit = useMemo(() => runAudit(entries), [entries]);
 
   return (
@@ -156,12 +159,29 @@ export default function SecurityView({ entries, onSelect }: {
               ? "No entries to audit yet."
               : audit.issueCount === 0
                 ? "Everything looks good."
-                : `${audit.issueCount} issue${audit.issueCount === 1 ? "" : "s"} across ${entries.length} entries.`}
+                : `${audit.issueCount} issue${audit.issueCount === 1 ? "" : "s"} across ${audit.affected} of ${entries.length} entries.`}
           </div>
         </div>
       </div>
 
-      {/* Reused passwords, grouped */}
+      {entries.length > 0 && (
+        <div className="health-summary">
+          <strong>{entries.length - audit.affected} of {entries.length} entries have no findings</strong>
+          <progress aria-label="Entries without findings" value={entries.length - audit.affected} max={entries.length} />
+          <div>
+            {Object.entries({ All: audit.affected, Reused: audit.reused.flat().length, Weak: audit.weak.length, Older: audit.stale.length })
+              .map(([label, count]) => (
+                <button key={label} className="btn-ghost" aria-pressed={filter === label} onClick={() => setFilter(label)}>
+                  {label} {count}
+                </button>
+              ))}
+          </div>
+          <p>{filter === "Older" ? "Age is a reminder to review the account. Check whether its password is weak or reused."
+            : "Select a login to review it. Use a unique generated password for each account."}</p>
+        </div>
+      )}
+
+      {(filter === "All" || filter === "Reused") && (
       <Section
         icon={<Copy size={14} strokeWidth={2} />}
         title="Reused passwords"
@@ -184,8 +204,9 @@ export default function SecurityView({ entries, onSelect }: {
           </div>
         ))}
       </Section>
+      )}
 
-      {/* Weak passwords */}
+      {(filter === "All" || filter === "Weak") && (
       <Section
         icon={<KeyRound size={14} strokeWidth={2} />}
         title="Weak passwords"
@@ -199,8 +220,9 @@ export default function SecurityView({ entries, onSelect }: {
             detailColor={score <= 1 ? "var(--danger)" : "var(--warning)"} />
         ))}
       </Section>
+      )}
 
-      {/* Stale passwords */}
+      {(filter === "All" || filter === "Older") && (
       <Section
         icon={<History size={14} strokeWidth={2} />}
         title="Not changed in over a year"
@@ -213,6 +235,7 @@ export default function SecurityView({ entries, onSelect }: {
             detail={ageLabel(passwordAge(entry))} detailColor="var(--muted)" />
         ))}
       </Section>
+      )}
     </div>
   );
 }

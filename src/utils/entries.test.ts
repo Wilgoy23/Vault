@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../types";
-import { hasChanges, searchEntries } from "./entries";
+import { collectEntries, hasChanges, searchEntries } from "./entries";
 
 const entry: Entry = {
   id: "1", name: "Store", email: "alex@example.org", username: "Bird",
@@ -33,5 +33,22 @@ describe("draft changes", () => {
   );
   it("ignores usage updates", () => {
     expect(hasChanges({ ...entry, use_count: 2 }, entry)).toBe(false);
+  });
+});
+
+describe("entry collections", () => {
+  const first = { ...entry, favorite: true, last_used_at: 10 };
+  const second = { ...entry, id: "2", last_used_at: 20 };
+  const unused = { ...entry, id: "3", favorite: true };
+  const all = [first, second, unused];
+  it("shows starred entries even before first use", () => {
+    expect(collectEntries(all, "favorites")).toEqual([first, unused]);
+  });
+  it("sorts recent copies without changing vault order", () => {
+    expect(collectEntries(all, "recent")).toEqual([second, first]);
+    expect(collectEntries(all, "all")).toEqual([first, second, unused]);
+  });
+  it("respects search scope inside a collection", () => {
+    expect(collectEntries(searchEntries(all, folders, "missing"), "favorites")).toEqual([]);
   });
 });

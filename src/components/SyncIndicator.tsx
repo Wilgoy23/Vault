@@ -48,7 +48,7 @@ export default function SyncIndicator({ settingsOpen }: { settingsOpen: boolean 
           try { await syncWebdavNow(); }
           catch { setFailed(true); }
           finally { setRetrying(false); }
-        }}>{retrying ? "Syncing?" : "Retry"}</button>
+        }}>{retrying ? "Syncing..." : "Retry"}</button>
       )}
     </div>
   );

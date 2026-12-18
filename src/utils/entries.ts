@@ -16,3 +16,12 @@ const editable = ["name", "username", "email", "password", "url", "notes", "fold
 export function hasChanges(form: Partial<Entry>, initial: Partial<Entry>) {
   return editable.some(key => (form[key] ?? "") !== (initial[key] ?? ""));
 }
+
+export type Collection = "all" | "favorites" | "recent";
+
+export function collectEntries(entries: Entry[], collection: Collection) {
+  if (collection === "favorites") return entries.filter(entry => entry.favorite);
+  if (collection === "recent") return entries.filter(entry => entry.last_used_at)
+    .sort((a, b) => (b.last_used_at ?? 0) - (a.last_used_at ?? 0));
+  return entries;
+}

@@ -7,12 +7,12 @@ const time = (ms: number) => new Date(ms).toLocaleString(undefined, {
 export function describeSync(folder: SyncStatus, dav: WebDavStatus, check?: boolean, lastCheck?: number) {
   if (dav.configured) {
     const last = dav.last_sync ? time(dav.last_sync * 1000) : null;
-    if (dav.error) return { label: "WebDAV sync failed" + (last ? " ? Last sync " + last : ""), retry: true };
-    return { label: last ? "WebDAV synced " + last : "Waiting for WebDAV sync?", retry: false };
+    if (dav.error) return { label: "WebDAV sync failed" + (last ? " \u00b7 Last sync " + last : ""), retry: true };
+    return { label: last ? "WebDAV synced " + last : "Waiting for WebDAV sync...", retry: false };
   }
   if (!folder.folder) return null;
-  const label = folder.missing ? "Sync folder unavailable ? Retrying automatically"
-    : check === false ? "Folder check failed ? Retrying automatically"
-    : lastCheck ? "Sync folder checked " + time(lastCheck) : "Checking sync folder?";
+  const label = folder.missing ? "Sync folder unavailable \u00b7 Retrying automatically"
+    : check === false ? "Folder check failed \u00b7 Retrying automatically"
+    : lastCheck ? "Sync folder checked " + time(lastCheck) : "Checking sync folder...";
   return { label, retry: false };
 }

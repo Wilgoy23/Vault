@@ -599,11 +599,11 @@ fn is_unlocked(state: State<'_, VaultState>) -> bool {
 }
 
 #[tauri::command]
-fn list_entries(state: State<'_, VaultState>) -> Result<Vec<Entry>, String> {
+fn list_entries(state: State<'_, VaultState>) -> Result<Vec<vault::ListedEntry>, String> {
     let s = state.lock().unwrap();
     s.data
         .as_ref()
-        .map(VaultData::entry_views)
+        .map(vault::active_entries)
         .ok_or("Vault is locked".into())
 }
 
@@ -683,21 +683,29 @@ async fn delete_folder(id: String, state: State<'_, VaultState>) -> Result<(), S
 }
 
 #[tauri::command]
-async fn mark_entry_used(id: String, state: State<'_, VaultState>) -> Result<(), String> {
+async fn mark_entry_used(app: tauri::AppHandle, id: String, state: State<'_, VaultState>) -> Result<(), String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::mark_entry_used(&key, data, &id)
+    vault::mark_entry_used(&key, data, &id)?;
+    drop(guard);
+    let _ = app.emit("entry-used", id);
+    Ok(())
 }
 
 #[tauri::command]
-async fn delete_entry(id: String, state: State<'_, VaultState>) -> Result<(), String> {
+fn list_trash(state: State<'_, VaultState>) -> Result<Vec<vault::TrashItem>, String> {
+    state.lock().unwrap().data.as_ref().map(vault::trash_items).ok_or("Vault is locked".into())
+}
+
+#[tauri::command]
+async fn change_entry(id: String, action: vault::EntryAction, state: State<'_, VaultState>) -> Result<(), String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::delete_entry(&key, data, &id)
+    vault::change_entry(&key, data, &id, action)
 }
 
 // ── Import / Export commands ──────────────────────────────────────────────────
@@ -1797,7 +1805,8 @@ pub fn run() {
             list_entries,
             add_entry,
             update_entry,
-            delete_entry,
+            change_entry,
+            list_trash,
             mark_entry_used,
             list_folders,
             add_folder,
