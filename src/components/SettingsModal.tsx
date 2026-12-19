@@ -7,6 +7,9 @@ import MasterPasswordMeter from "./MasterPasswordMeter";
 import ConfirmDialog from "./ConfirmDialog";
 import WebDavForm, { boxStyle } from "./WebDavForm";
 import { useIsMobile } from "../utils/platform";
+import { autoKey, daysKey, biometricStatus, configureBiometrics, labelFor, type BioStatus } from "../utils/biometrics";
+import { UpdateSettings, useSettingsUpdateGuard } from "./Updates";
+import { BackupSettings } from "./Backups";
 import { useVaultList } from "../utils/useVaultList";
 
 type Page = "appearance" | "security" | "sync" | "vaults" | "data" | "general";
@@ -116,6 +119,7 @@ export default function SettingsModal({
   const pages = PAGES.filter((p) => !p.desktopOnly || !isMobile);
   // A desktop-only page remembered from before the platform was known
   const current = pages.some((p) => p.id === page) ? page : "appearance";
+  useSettingsUpdateGuard(current !== "general");
 
   useEffect(() => {
     if (confirmImport) return; // the confirm dialog handles its own Escape
@@ -269,6 +273,7 @@ export default function SettingsModal({
                 />
               </Row>
             )}
+            {isMobile && <BiometricSettings />}
             {/* Only offered where Hello is actually enrolled */}
             {helloAvailable && (
               <Row label="Quick unlock with Windows Hello">
@@ -312,6 +317,8 @@ export default function SettingsModal({
 
               <Divider />
 
+              <UpdateSettings />
+              <Divider />
               <Section icon={<Keyboard size={13} strokeWidth={2} />} label="Shortcuts">
                 <Row label="Open overlay">
                   <KeybindRecorder value={shortcut} onChange={onShortcutChange} />
@@ -334,6 +341,7 @@ export default function SettingsModal({
             </Row>
             {exportStatus && <p style={{ margin: "0 0 12px", fontSize: "12px", color: "var(--success)" }}>{exportStatus}</p>}
             {importError && <p className="error" style={{ margin: "0 0 12px", fontSize: "12px" }}>{importError}</p>}
+            {!isMobile && <BackupSettings />}
             <CsvImportRow onImported={onCsvImported} />
           </Section>
           )}
@@ -777,6 +785,68 @@ function CsvImportRow({ onImported }: { onImported: () => void }) {
   );
 }
 
+function BiometricSettings() {
+  const vaults = useVaultList();
+  return vaults?.active ? <BiometricOptions key={vaults.active} id={vaults.active} /> : null;
+}
+
+function BiometricOptions({ id }: { id: string }) {
+  const [status, setStatus] = useState<BioStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [days, setDays] = useState(() => Number(localStorage.getItem(daysKey(id))) || 7);
+  const [auto, setAuto] = useState(() => localStorage.getItem(autoKey(id)) !== "off");
+  useEffect(() => {
+    const refresh = () => { void biometricStatus(id).then(setStatus).catch(() => setError("Cannot check device security.")); };
+    refresh();
+    window.addEventListener("biometrics-changed", refresh);
+    return () => window.removeEventListener("biometrics-changed", refresh);
+  }, [id]);
+  if (!status) return error ? <p className="error">{error}</p> : null;
+  const enabled = status.expiry * 1000 > Date.now();
+  async function configure(value: number) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await configureBiometrics(id, value);
+      if (value) {
+        localStorage.setItem(daysKey(id), String(value));
+        setDays(value);
+      }
+    } catch (e) {
+      if (!String(e).includes("Cancelled")) setError(String(e));
+    } finally {
+      setStatus(await biometricStatus(id).catch(() => null));
+      setBusy(false);
+    }
+  }
+  return <>
+    <Row label={"Unlock with " + labelFor(status.kind)}>
+      <Toggle active={enabled} onToggle={() => void configure(enabled ? 0 : days)} />
+    </Row>
+    {enabled && <Row label="Prompt automatically">
+      <Toggle active={auto} onToggle={() => {
+        localStorage.setItem(autoKey(id), auto ? "off" : "on");
+        setAuto(!auto);
+      }}/>
+    </Row>}
+    {enabled && <Row label="Require master password">
+      <select disabled={busy} value={days} onChange={e => void configure(Number(e.target.value))}>
+        <option value={1}>Every day</option>
+        <option value={7}>Every 7 days</option>
+        <option value={30}>Every 30 days</option>
+      </select>
+    </Row>}
+    <p style={{fontSize:12,lineHeight:1.5,marginBlock:8}} role="status">
+      {busy ? "Waiting for authentication..." : !status.kind ? "Set up biometrics and allow access in iOS Settings."
+        : enabled ? "Enabled for this vault on this device until " + new Date(status.expiry * 1000).toLocaleString() + ". Re-enable after entering your master password."
+        : "Enable after unlocking with your master password. Vault locks in the background."}
+    </p>
+    {error && <p className="error" role="alert">{error}</p>}
+  </>;
+}
+
 function ChangeMasterPassword() {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
@@ -804,6 +874,7 @@ function ChangeMasterPassword() {
     setSaving(true);
     try {
       await changeMasterPassword(current, next);
+      window.dispatchEvent(new Event("biometrics-changed"));
       reset();
       setOpen(false);
       setDone(true);

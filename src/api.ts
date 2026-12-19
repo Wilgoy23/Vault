@@ -105,6 +105,7 @@ export const addEntry = (payload: {
   url?: string;
   notes?: string;
   folderId?: string;
+  info?: { category: string; tags: string };
   totpSecret?: string;
 }) => invoke<Entry>("add_entry", payload);
 
@@ -117,6 +118,7 @@ export const updateEntry = (payload: {
   url?: string;
   notes?: string;
   folderId?: string;
+  info?: { category: string; tags: string };
   totpSecret?: string;
 }) => invoke<Entry>("update_entry", payload);
 
@@ -132,8 +134,10 @@ export const renameFolder = (id: string, name: string) =>
 export const deleteFolder = (id: string) =>
   invoke<void>("delete_folder", { id });
 
-export const deleteEntry = (id: string) =>
-  invoke<void>("delete_entry", { id });
+export type TrashItem = { id: string; name: string; deleted_at: number };
+export const listTrash = () => invoke<TrashItem[]>("list_trash");
+export const changeEntry = (id: string, action: "favorite" | "unfavorite" | "trash" | "restore" | "purge") =>
+  invoke<void>("change_entry", { id, action });
 
 // Stamps last_used_at / use_count on the entry so the overlay can order
 // by recency. Fire-and-forget from copy handlers.

@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { biometricStatus, biometricUnlock, autoKey, canPrompt, shouldPrompt, labelFor, type BioStatus } from "../utils/biometrics";
+import { lock } from "../api";
+import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, Lock, Eye, EyeOff, Check, Fingerprint, FolderSync, Upload, FileSpreadsheet, X, ChevronDown, Cloud } from "lucide-react";
 import { createVault, unlock, vaultExists, quickUnlockArmed, quickUnlock, syncStatus, openSyncedVault, importVault, stageCsvImport, clearStagedCsvImport, applyStagedCsvImport, SyncStatus, removeVault, openWebdavVault } from "../api";
 import MasterPasswordMeter from "./MasterPasswordMeter";
@@ -8,11 +10,12 @@ import { useVaultList } from "../utils/useVaultList";
 
 interface Props {
   /** Shown above the form, e.g. why the vault was locked */
+  autoPrompt?: boolean;
   notice?: string;
   onUnlocked: () => void;
 }
 
-export default function LockScreen({ notice, onUnlocked }: Props) {
+export default function LockScreen({ autoPrompt, notice, onUnlocked }: Props) {
   const [isNew, setIsNew] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -32,27 +35,49 @@ export default function LockScreen({ notice, onUnlocked }: Props) {
   // Every vault on this device. App remounts this screen when the active one
   // changes, which resets everything else here.
   const vaults = useVaultList();
+  const id = vaults?.active;
+  const [bio, setBio] = useState<BioStatus | null>(null);
+  const attempted = useRef(false);
+  const inflight = useRef(false);
+  const label = bio ? labelFor(bio.kind) : "Windows Hello";
+
+  useEffect(() => {
+    if (!id || isNew !== false) return;
+    let alive = true;
+    void biometricStatus(id).then(status => {
+      if (alive) setBio(status);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [id, isNew]);
 
   useEffect(() => {
     vaultExists().then((exists) => setIsNew(!exists));
     syncStatus().then(setSync).catch(() => {});
-    // False off Windows, and whenever this session has not unlocked yet
+    // Windows quick unlock only lasts for the current process.
     quickUnlockArmed().then(setHelloArmed).catch(() => {});
   }, []);
 
   const handleHello = async () => {
+    if (inflight.current || loading) return;
+    attempted.current = true;
+    inflight.current = true;
     setError("");
     setHelloBusy(true);
     try {
-      await quickUnlock();
+      if (bio && id) {
+        await biometricUnlock(id);
+        if (document.hidden) { await lock(); return; }
+      } else await quickUnlock();
       onUnlocked();
     } catch (err: any) {
       const message = err?.toString() ?? "";
       // Walking away from the prompt is not an error worth shouting about
       if (!message.includes("Cancelled")) {
-        setError(message || "Windows Hello could not unlock the vault.");
+        setError(message || label + " could not unlock the vault.");
+        if (bio && id) setBio(await biometricStatus(id).catch(() => null));
       }
     } finally {
+      inflight.current = false;
       setHelloBusy(false);
     }
   };
@@ -112,12 +137,30 @@ export default function LockScreen({ notice, onUnlocked }: Props) {
     setStagedCsv(null);
   };
 
+  useEffect(() => {
+    if (!id || !bio || isNew !== false || !autoPrompt) return;
+    const tryPrompt = () => {
+      if (shouldPrompt(bio, Date.now(), localStorage.getItem(autoKey(id)) !== "off",
+          !document.hidden, attempted.current, !!password || loading || !!error)) {
+        void handleHello();
+      }
+    };
+    const timer = window.setTimeout(tryPrompt, 250);
+    document.addEventListener("visibilitychange", tryPrompt);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tryPrompt);
+    };
+  }, [id, bio, isNew, autoPrompt, password, loading, error]);
+
   const confirmMismatch = isNew === true && confirm.length > 0 && confirm !== password;
   const confirmMatches = isNew === true && confirm.length > 0 && confirm === password;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    if (inflight.current) return;
+    attempted.current = true;
     if (isNew && password !== confirm) { setError("Passwords don't match."); return; }
     if (password.length < 8) { setError("Password must be at least 8 characters."); return; }
     setLoading(true);
@@ -263,19 +306,22 @@ export default function LockScreen({ notice, onUnlocked }: Props) {
           <button
             type="submit"
             className="btn-primary"
-            disabled={loading || (isNew === true && (password.length < 8 || confirm !== password))}
+            disabled={loading || helloBusy || (isNew === true && (password.length < 8 || confirm !== password))}
             style={{ marginTop: "4px" }}
           >
             {loading ? "Please wait…" : isNew ? "Create vault" : "Unlock"}
           </button>
         </form>
 
-        {!isNew && helloArmed && (
+        {!isNew && bio && bio.expiry > 0 && !canPrompt(bio, Date.now()) && (
+          <p role="status" style={{fontSize:12,marginTop:10}}>Use your master password, then re-enable biometrics in Security.</p>
+        )}
+        {!isNew && (helloArmed || canPrompt(bio, Date.now())) && (
           <button
             type="button"
             className="btn-ghost"
             onClick={handleHello}
-            disabled={helloBusy}
+            disabled={helloBusy || loading}
             style={{
               width: "100%", marginTop: "10px", padding: "9px 0",
               display: "flex", alignItems: "center", justifyContent: "center", gap: "7px",
@@ -283,7 +329,7 @@ export default function LockScreen({ notice, onUnlocked }: Props) {
             }}
           >
             <Fingerprint size={15} strokeWidth={2} />
-            {helloBusy ? "Waiting for Windows Hello…" : "Unlock with Windows Hello"}
+            {helloBusy ? "Waiting for " + label + "..." : "Unlock with " + label}
           </button>
         )}
 

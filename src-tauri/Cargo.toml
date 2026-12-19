@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "1.0.0"
+version = "2.6.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -53,10 +53,14 @@ windows = { version = "0.61", features = [
   "Storage_Streams",
 ] }
 sha2 = "0.10"
+tauri-plugin-updater = "2.14.1"
 
 # Mobile-only
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-clipboard-manager = "2"
+
+[target.'cfg(windows)'.dev-dependencies]
+minisign-verify = "0.3"
 
 # Argon2id at 64 MiB is unusably slow when compiled without optimisation, and
 # the vault tests exercise the real key derivation. Optimising just these

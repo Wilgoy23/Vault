@@ -13,6 +13,9 @@ function avatarClass(name: string): string {
 }
 
 interface Props {
+  filtered: Entry[];
+  tools: React.ReactNode;
+  empty: string;
   entries: Entry[];
   folders: FolderType[];
   activeFolder: string | null;
@@ -32,7 +35,7 @@ interface Props {
 }
 
 export default function EntryList({
-  entries, folders, activeFolder, onFolderChange,
+  entries, filtered, tools, empty, folders, activeFolder, onFolderChange,
   onFolderAdded, onFolderRenamed, onFolderDeleted,
   selectedId, onSelect, search, onSearchChange, searchInputRef, fullWidth, onAdd,
 }: Props) {
@@ -44,14 +47,6 @@ export default function EntryList({
   const newInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const filtered = entries.filter((e) => {
-    const matchesSearch =
-      e.name.toLowerCase().includes(search.toLowerCase()) ||
-      e.email.toLowerCase().includes(search.toLowerCase()) ||
-      (e.username ?? "").toLowerCase().includes(search.toLowerCase());
-    const matchesFolder = activeFolder === null ? true : e.folder_id === activeFolder;
-    return matchesSearch && matchesFolder;
-  });
 
   const startNewFolder = () => {
     setNewFolderMode(true);
@@ -91,7 +86,7 @@ export default function EntryList({
 
   if (fullWidth) {
     return (
-      <MobileList
+      <MobileList tools={tools} empty={empty}
         entries={entries} filtered={filtered} folders={folders}
         activeFolder={activeFolder} onFolderChange={onFolderChange}
         onFolderAdded={onFolderAdded} onFolderRenamed={onFolderRenamed} onFolderDeleted={onFolderDeleted}
@@ -109,6 +104,7 @@ export default function EntryList({
       display: "flex", flexDirection: "column", height: "100%",
       borderRight: fullWidth ? "none" : "1px solid var(--border-dim)",
     }}>
+      {tools}
       {/* Folder tabs */}
       <div style={{
         display: "flex", alignItems: "flex-end",
@@ -239,7 +235,7 @@ export default function EntryList({
       <div style={{ overflowY: "auto", flex: 1, padding: "4px 7px 8px", minHeight: 0 }}>
         {filtered.length === 0 && (
           <p style={{ padding: "16px 8px", color: "var(--muted-dim)", fontSize: "12.5px" }}>
-            No entries found.
+            {empty}
           </p>
         )}
         {filtered.map((entry) => {
@@ -275,14 +271,15 @@ export default function EntryList({
                   whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                   lineHeight: 1.2,
                 }}>
-                  {entry.name}
+                  {entry.favorite && <span aria-label="Favorite" style={{ color: "var(--accent)" }}>&#9733; </span>}{entry.name}
                 </div>
                 <div style={{
                   color: "var(--muted-dim)", fontSize: "11px",
                   whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                   marginTop: "2px", lineHeight: 1.2,
                 }}>
-                  {entry.email || entry.username}
+                  {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && !entry.category && "Name only · "}
+                  {entry.category || entry.email || entry.username}
                 </div>
               </div>
             </div>
@@ -326,10 +323,12 @@ function TabBtn({ label, active, onClick }: { label: string; active: boolean; on
 const LONG_PRESS_MS = 500;
 
 function MobileList({
-  entries, filtered, folders, activeFolder, onFolderChange,
+  entries, filtered, tools, empty, folders, activeFolder, onFolderChange,
   onFolderAdded, onFolderRenamed, onFolderDeleted,
   onSelect, search, onSearchChange, searchInputRef, onAdd,
 }: {
+  tools: React.ReactNode;
+  empty: string;
   entries: Entry[];
   filtered: Entry[];
   folders: FolderType[];
@@ -384,6 +383,7 @@ function MobileList({
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      {tools}
       {/* Search */}
       <div style={{ padding: "2px 16px 10px", flexShrink: 0 }}>
         <div className="search-box m-search">
@@ -458,7 +458,7 @@ function MobileList({
           <div className="m-empty">
             <div className="m-empty-icon"><KeyRound size={28} strokeWidth={1.75} /></div>
             <div style={{ fontSize: "17px", fontWeight: 600, color: "var(--text)" }}>No passwords yet</div>
-            <div style={{ fontSize: "14px", color: "var(--muted)" }}>Add your first login to get started.</div>
+            <div style={{ fontSize: "14px", color: "var(--muted)" }}>Add a login, then tap its star to keep it in Favorites.</div>
             {onAdd && (
               <button className="btn-primary" onClick={onAdd} style={{ marginTop: "8px", height: "44px", padding: "0 22px" }}>
                 Add password
@@ -468,7 +468,7 @@ function MobileList({
         ) : filtered.length === 0 ? (
           <div className="m-empty">
             <div style={{ fontSize: "15px", color: "var(--muted)" }}>
-              {search ? `No results for “${search}”` : "This folder is empty."}
+              {empty}
             </div>
           </div>
         ) : (
@@ -478,9 +478,11 @@ function MobileList({
                 {entry.name.charAt(0).toUpperCase()}
               </div>
               <div className="m-row-text">
-                <div className="m-row-title">{entry.name}</div>
-                {(entry.email || entry.username) && (
-                  <div className="m-row-sub">{entry.email || entry.username}</div>
+                <div className="m-row-title">{entry.favorite && <span aria-label="Favorite" style={{ color: "var(--accent)" }}>&#9733; </span>}{entry.name}</div>
+                {(entry.category || entry.email || entry.username) && (
+                  <div className="m-row-sub">
+                    {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && !entry.category && "Name only · "}
+                    {entry.category || entry.email || entry.username}</div>
                 )}
               </div>
               <ChevronRight size={18} strokeWidth={2} className="m-row-chevron" />

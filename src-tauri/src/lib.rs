@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "ios")]
 mod autofill;
+#[cfg(any(target_os = "ios", test))]
+mod biometrics;
 mod crypto;
 mod csv_import;
 #[cfg(all(desktop, target_os = "windows"))]
@@ -14,12 +16,14 @@ mod hello;
 mod registry;
 mod vault;
 mod webdav;
+#[cfg(windows)]
+mod updater;
 
 use registry::Registry;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
-use vault::{Entry, Folder, VaultData};
+use vault::{Folder, VaultData};
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(desktop)]
@@ -134,6 +138,10 @@ fn toggle_overlay(app: &tauri::AppHandle) {
 /// zeroize themselves when dropped/replaced, so locking really does
 /// scrub the secrets from memory.
 struct AppState {
+    #[cfg(target_os = "ios")]
+    password_at: i64,
+    #[cfg(target_os = "ios")]
+    generation: u64,
     key: Option<Zeroizing<[u8; 32]>>,
     data: Option<VaultData>,
 }
@@ -141,6 +149,10 @@ struct AppState {
 impl AppState {
     fn locked() -> Self {
         Self {
+            #[cfg(target_os = "ios")]
+            password_at: 0,
+            #[cfg(target_os = "ios")]
+            generation: 0,
             key: None,
             data: None,
         }
@@ -186,6 +198,8 @@ async fn create_vault(
     password.zeroize();
     let (key, data) = result?;
     let mut s = state.lock().unwrap();
+    #[cfg(target_os = "ios")]
+    { s.password_at = biometrics::now(); }
     s.key = Some(key);
     s.data = Some(data);
     Ok(())
@@ -202,6 +216,8 @@ async fn unlock(app: tauri::AppHandle, mut password: String, state: State<'_, Va
     #[cfg(target_os = "ios")]
     autofill::refresh(&data);
     let mut s = state.lock().unwrap();
+    #[cfg(target_os = "ios")]
+    { s.password_at = biometrics::now(); }
     s.key = Some(key.clone());
     s.data = Some(data);
     drop(s);
@@ -232,6 +248,11 @@ async fn change_master_password(
     current_password.zeroize();
     new_password.zeroize();
     let new_key = result?;
+    #[cfg(target_os = "ios")]
+    {
+        s.password_at = biometrics::now();
+        if let Some(id) = active_vault_id(&app) { let _ = biometrics::forget(&id); }
+    }
     // Replacing the old key zeroizes it on drop
     s.key = Some(new_key.clone());
     drop(guard);
@@ -246,6 +267,11 @@ async fn change_master_password(
 fn lock_and_notify(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<VaultState>() {
         let mut s = state.lock().unwrap();
+        #[cfg(target_os = "ios")]
+        {
+            s.password_at = 0;
+            s.generation = s.generation.wrapping_add(1);
+        }
         // Dropping these zeroizes the key and all decrypted entries
         s.key = None;
         s.data = None;
@@ -599,11 +625,24 @@ fn is_unlocked(state: State<'_, VaultState>) -> bool {
 }
 
 #[tauri::command]
-fn list_entries(state: State<'_, VaultState>) -> Result<Vec<Entry>, String> {
+fn backup_status(app: tauri::AppHandle, state: State<'_, VaultState>, id: String,
+                 interval: Option<u64>, keep: usize) -> Result<vault::BackupStatus, String> {
+    let guard = state.lock().unwrap();
+    let key = guard.key.as_deref().ok_or("Vault is locked")?;
+    if active_vault_id(&app).as_deref() != Some(&id) { return Err("Vault changed".into()); }
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "Invalid vault identifier")?;
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("backups").join(uuid.to_string());
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?.as_secs();
+    vault::snapshots(key, &dir, interval, keep, time)
+}
+
+#[tauri::command]
+fn list_entries(state: State<'_, VaultState>) -> Result<Vec<vault::ListedEntry>, String> {
     let s = state.lock().unwrap();
     s.data
         .as_ref()
-        .map(VaultData::entry_views)
+        .map(vault::active_entries)
         .ok_or("Vault is locked".into())
 }
 
@@ -617,13 +656,15 @@ async fn add_entry(
     notes: Option<String>,
     folder_id: Option<String>,
     totp_secret: Option<String>,
+    info: Option<vault::ItemInfo>,
     state: State<'_, VaultState>,
-) -> Result<Entry, String> {
+) -> Result<vault::ListedEntry, String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::add_entry(&key, data, name, username, email, password, url, notes, folder_id, totp_secret)
+    let fields = folder_crdt::vault::Fields { name, username, email, password, url, notes, folder_id, totp_secret };
+    vault::save_item(key, data, None, fields, info)
 }
 
 #[tauri::command]
@@ -637,13 +678,15 @@ async fn update_entry(
     notes: Option<String>,
     folder_id: Option<String>,
     totp_secret: Option<String>,
+    info: Option<vault::ItemInfo>,
     state: State<'_, VaultState>,
-) -> Result<Entry, String> {
+) -> Result<vault::ListedEntry, String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::update_entry(&key, data, &id, name, username, email, password, url, notes, folder_id, totp_secret)
+    let fields = folder_crdt::vault::Fields { name, username, email, password, url, notes, folder_id, totp_secret };
+    vault::save_item(key, data, Some(id), fields, info)
 }
 
 #[tauri::command]
@@ -683,21 +726,29 @@ async fn delete_folder(id: String, state: State<'_, VaultState>) -> Result<(), S
 }
 
 #[tauri::command]
-async fn mark_entry_used(id: String, state: State<'_, VaultState>) -> Result<(), String> {
+async fn mark_entry_used(app: tauri::AppHandle, id: String, state: State<'_, VaultState>) -> Result<(), String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::mark_entry_used(&key, data, &id)
+    vault::mark_entry_used(&key, data, &id)?;
+    drop(guard);
+    let _ = app.emit("entry-used", id);
+    Ok(())
 }
 
 #[tauri::command]
-async fn delete_entry(id: String, state: State<'_, VaultState>) -> Result<(), String> {
+fn list_trash(state: State<'_, VaultState>) -> Result<Vec<vault::TrashItem>, String> {
+    state.lock().unwrap().data.as_ref().map(vault::trash_items).ok_or("Vault is locked".into())
+}
+
+#[tauri::command]
+async fn change_entry(id: String, action: vault::EntryAction, state: State<'_, VaultState>) -> Result<(), String> {
     let mut guard = state.lock().unwrap();
     let s = &mut *guard;
     let key = s.key.as_deref().ok_or("Vault is locked")?;
     let data = s.data.as_mut().ok_or("Vault is locked")?;
-    vault::delete_entry(&key, data, &id)
+    vault::change_entry(&key, data, &id, action)
 }
 
 // ── Import / Export commands ──────────────────────────────────────────────────
@@ -753,6 +804,8 @@ async fn import_vault(app: tauri::AppHandle) -> Result<bool, String> {
         return Ok(false);
     };
     let src = picked.into_path().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "ios")]
+    if let Some(id) = active_vault_id(&app) { biometrics::forget(&id)?; }
     vault::import_vault(&src)?;
     // Clear the in-memory session so the user must re-unlock with the new
     // vault's password; dropping the fields zeroizes them
@@ -1141,6 +1194,9 @@ fn watch_sync_folder(app: tauri::AppHandle) {
                 _ => None,
             }
         };
+        if let Some(Ok(_)) = &outcome {
+            let _ = app.emit("folder-check", vault::vault_exists());
+        }
         match outcome {
             Some(Ok(true)) => {
                 let _ = app.emit("vault-changed", ());
@@ -1150,7 +1206,10 @@ fn watch_sync_folder(app: tauri::AppHandle) {
                 lock_and_notify(&app);
                 let _ = app.emit("vault-sync-error", e);
             }
-            // Mid-upload, file locked, etc.: try again next tick
+            // Transient failures are retried on the next tick. Send no paths or errors.
+            Some(Err(_)) => {
+                let _ = app.emit("folder-check", false);
+            }
             _ => {}
         }
     });
@@ -1374,6 +1433,8 @@ async fn remove_vault(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let mut reg = vaults.lock().unwrap();
     #[cfg(target_os = "ios")]
     let fed_autofill = reg.autofill.as_deref() == Some(id.as_str());
+    #[cfg(target_os = "ios")]
+    biometrics::forget(&id)?;
     let removed = reg.remove(&id)?;
     let owns_home = reg.owns_home(&removed.home);
     reg.save()?;
@@ -1685,6 +1746,11 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     let open_item = MenuItem::with_id(app, "open", "Open Vault", true, None::<&str>)?;
     let lock_item = MenuItem::with_id(app, "lock", "Lock", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    #[cfg(windows)]
+    let check = MenuItem::with_id(app, "updates", "Check for updates", true, None::<&str>)?;
+    #[cfg(windows)]
+    let menu = Menu::with_items(app, &[&open_item, &check, &lock_item, &quit_item])?;
+    #[cfg(not(windows))]
     let menu = Menu::with_items(app, &[&open_item, &lock_item, &quit_item])?;
 
     let tray_icon = tauri::image::Image::from_bytes(include_bytes!(
@@ -1708,6 +1774,15 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
+                }
+            }
+            #[cfg(windows)]
+            "updates" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                    let _ = w.emit("check-updates", ());
                 }
             }
             "quit" => app.exit(0),
@@ -1735,6 +1810,35 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 
 // ── App entry point (called from main.rs on desktop, generated on mobile) ────
 
+static LOOKUP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(desktop)]
+fn lookup_host(arg: &str) -> Option<String> {
+    let host = arg.strip_prefix("vault-lookup://search/")?;
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.len() > 253 || host.split('.').any(|part| {
+        part.is_empty() || part.len() > 63 || part.starts_with('-') || part.ends_with('-')
+            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+#[tauri::command]
+fn take_lookup() -> Option<String> {
+    LOOKUP.lock().unwrap().take()
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn lookup_accepts_only_hosts() {
+    assert_eq!(lookup_host("vault-lookup://search/Example.com/").as_deref(), Some("example.com"));
+    for bad in ["", "a/b", "x?y", "user@x", "a..b", "-x", "x%20y", "x:443"] {
+        assert!(lookup_host(&format!("vault-lookup://search/{bad}")).is_none());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -1742,13 +1846,19 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
+        *LOOKUP.lock().unwrap() = std::env::args_os().skip(1)
+            .find_map(|arg| lookup_host(arg.to_str()?));
         builder = builder
             // Must be the FIRST plugin registered. When the user launches a second
             // instance (e.g. clicking the pinned taskbar icon again), this callback
             // fires in the already-running instance and the new process exits, so we
             // just restore and focus the existing main window instead of opening a
             // duplicate.
-            .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                if let Some(host) = argv.iter().skip(1).find_map(|arg| lookup_host(arg)) {
+                    *LOOKUP.lock().unwrap() = Some(host);
+                    let _ = app.emit("site-lookup", ());
+                }
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.unminimize();
                     let _ = w.show();
@@ -1767,6 +1877,9 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     }
 
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(AppState::locked()))
@@ -1781,6 +1894,10 @@ pub fn run() {
         .manage(webdav::WebDavSync::default())
         .manage(PendingCsvImport::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            updater::check_update,
+            #[cfg(windows)]
+            updater::install_update,
             get_platform,
             vault_exists,
             create_vault,
@@ -1788,10 +1905,13 @@ pub fn run() {
             lock,
             change_master_password,
             is_unlocked,
+            take_lookup,
+            backup_status,
             list_entries,
             add_entry,
             update_entry,
-            delete_entry,
+            change_entry,
+            list_trash,
             mark_entry_used,
             list_folders,
             add_folder,
@@ -1812,6 +1932,12 @@ pub fn run() {
             write_clipboard_text,
             schedule_clipboard_clear,
             set_lock_on_system_events,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_status,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_configure,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_unlock,
             quick_unlock_available,
             quick_unlock_armed,
             arm_quick_unlock,

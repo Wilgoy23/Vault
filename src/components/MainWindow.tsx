@@ -1,14 +1,23 @@
+import { Commands, Trash } from "./LibraryDialogs";
+import { Command, Trash2 } from "lucide-react";
+import { Collection, collectEntries } from "../utils/entries";
+import SyncIndicator from "./SyncIndicator";
+import { searchEntries } from "../utils/entries";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useBackups } from "./Backups";
+import { tagsOf } from "../utils/entries";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Plus, Lock, Settings, ShieldCheck, ArrowLeft, ChevronLeft, KeyRound } from "lucide-react";
 import { useIsMobile } from "../utils/platform";
 import { useAutoLock } from "../utils/useAutoLock";
 import { useBackLayer } from "../utils/useBackLayer";
-import { listEntries, listFolders, lock, isAutostartEnabled, setLockOnSystemEvents, quickUnlockAvailable, quickUnlockArmed, armQuickUnlock, disarmQuickUnlock, addFolder, renameFolder, deleteFolder, deleteEntry } from "../api";
+import { listEntries, listFolders, lock, isAutostartEnabled, setLockOnSystemEvents, quickUnlockAvailable, quickUnlockArmed, armQuickUnlock, disarmQuickUnlock, addFolder, renameFolder, deleteFolder, changeEntry } from "../api";
 import { Entry, Folder } from "../types";
 import EntryList from "./EntryList";
 import EntryDetail from "./EntryDetail";
 import AddEntryModal from "./AddEntryModal";
+import { useUpdateGuard } from "./Updates";
 import SettingsModal from "./SettingsModal";
 import SecurityView from "./SecurityView";
 import UndoToast from "./UndoToast";
@@ -63,24 +72,85 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   const isMobile = useIsMobile();
   const vaults = useVaultList();
 
+  const [collection, setCollection] = useState<Collection>("all");
+  const [sheet, setSheet] = useState<"commands" | "trash" | null>(null);
+  const [notice, setNotice] = useState("");
+  useBackups(isMobile ? undefined : vaults?.active, setNotice);
+  const [typeFilter, setTypeFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const clearFilters = () => { setTypeFilter(""); setTagFilter(""); };
+  const [loadFailed, setLoadFailed] = useState(false);
+  const reload = async () => {
+    try {
+      const [fresh, groups] = await Promise.all([listEntries(), listFolders()]);
+      setEntries(fresh);
+      setFolders(groups);
+      setSelected(cur => fresh.find(e => e.id === cur?.id) ?? null);
+      setActiveFolder(cur => groups.some(f => f.id === cur) ? cur : null);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
+    }
+  };
+  const [addDirty, setAddDirty] = useState(false);
+  const [editDirty, setEditDirty] = useState(false);
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  useUpdateGuard(Boolean(editDirty || showAdd || pending || sheet || undoToast));
+  const discardDialog = useRef<HTMLDialogElement>(null);
+  const guard = (action: () => void) => {
+    if (showAdd ? addDirty : editDirty) {
+      setPending(() => action);
+      discardDialog.current?.showModal();
+    } else action();
+  };
+  const closeAdd = () => guard(() => setShowAdd(false));
+  const selectEntry = (entry: Entry | null) => {
+    if (selected?.id !== entry?.id) guard(() => setSelected(entry));
+  };
+
   // Android's back button dismisses one layer at a time, innermost first,
   // rather than dropping the user out of the app.
-  useBackLayer(isMobile && showAdd, () => setShowAdd(false));
+  useBackLayer(isMobile && showAdd && !pending, closeAdd);
   useBackLayer(isMobile && showSettings, () => setShowSettings(false));
   useBackLayer(isMobile && showSecurity, () => setShowSecurity(false));
-  useBackLayer(isMobile && !showAdd && !showSettings && !showSecurity && !!selected, () => setSelected(null));
+  useBackLayer(isMobile && !showAdd && !showSettings && !showSecurity && !!selected && !pending, () => selectEntry(null));
+  useBackLayer(isMobile && !!pending, () => discardDialog.current?.close());
 
-  const filteredEntries = useMemo(() => {
-    const q = search.toLowerCase();
-    return entries.filter(e =>
-      (e.name.toLowerCase().includes(q) || e.email.toLowerCase().includes(q)) &&
-      (activeFolder === null || e.folder_id === activeFolder)
-    );
-  }, [entries, search, activeFolder]);
+  const [lookup, setLookup] = useState("");
+  useEffect(() => {
+    const receive = async () => {
+      const host = await invoke<string | null>("take_lookup");
+      if (host) setLookup(host);
+    };
+    const off = listen("site-lookup", receive);
+    void off.then(receive);
+    return () => { void off.then(stop => stop()); };
+  }, []);
+  useEffect(() => {
+    if (!lookup || editDirty || showAdd || showSettings || sheet || pending) return;
+    setSelected(null);
+    setShowSecurity(false);
+    setActiveFolder(null);
+    setCollection("all");
+    clearFilters();
+    setSearch("site:" + lookup);
+    setLookup("");
+  }, [lookup, editDirty, showAdd, showSettings, sheet, pending]);
+
+  const filteredEntries = useMemo(
+    () => collectEntries(searchEntries(entries, folders, search, activeFolder), collection)
+      .filter(e => (!typeFilter || (e.category || "Login") === typeFilter) && (!tagFilter || tagsOf(e).includes(tagFilter))),
+    [entries, folders, search, activeFolder, collection, typeFilter, tagFilter]
+  );
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (showAdd || showSettings) return;
+      if (sheet || pending || showAdd || showSettings) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSheet("commands");
+        return;
+      }
       const target = e.target as HTMLElement;
       const inInput = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
 
@@ -104,7 +174,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
         if (filteredEntries.length === 0) return;
         const idx = selected ? filteredEntries.findIndex(e => e.id === selected.id) : -1;
         const next = filteredEntries[Math.min(idx + 1, filteredEntries.length - 1)];
-        if (next) setSelected(next);
+        if (next) selectEntry(next);
         return;
       }
       if (e.key === "k" || e.key === "ArrowUp") {
@@ -112,18 +182,17 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
         if (filteredEntries.length === 0) return;
         const idx = selected ? filteredEntries.findIndex(e => e.id === selected.id) : filteredEntries.length;
         const prev = filteredEntries[Math.max(idx - 1, 0)];
-        if (prev) setSelected(prev);
+        if (prev) selectEntry(prev);
         return;
       }
-      if (e.key === "Escape" && selected) { setSelected(null); return; }
+      if (e.key === "Escape" && selected) { e.preventDefault(); selectEntry(null); return; }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [filteredEntries, selected, showAdd, showSettings, showSecurity]);
+  }, [filteredEntries, selected, showAdd, showSettings, showSecurity, pending, editDirty, sheet]);
 
   useEffect(() => {
-    listEntries().then(setEntries);
-    listFolders().then(setFolders);
+    void reload();
     isAutostartEnabled().then(setAutostart).catch(() => {});
     // The backend watcher starts disabled, so tell it the stored preference
     setLockOnSystemEvents(lockOnSystem).catch(() => {});
@@ -149,7 +218,10 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     pendingDelete.current = null;
     clearTimeout(p.timer);
     setUndoToast(null);
-    return p.commit().catch(() => p.restore());
+    return p.commit().catch(() => {
+      p.restore();
+      setNotice("Could not save the deletion. The item was restored.");
+    });
   };
 
   const scheduleDelete = (message: string, commit: () => Promise<void>, restore: () => void) => {
@@ -176,11 +248,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
   useEffect(() => {
     const unlisten = listen("vault-changed", async () => {
       await commitPendingDelete();
-      const [fresh, freshFolders] = await Promise.all([listEntries(), listFolders()]);
-      setEntries(fresh);
-      setFolders(freshFolders);
-      setSelected((cur) => (cur ? fresh.find((e) => e.id === cur.id) ?? null : null));
-      setActiveFolder((cur) => (cur && freshFolders.some((f) => f.id === cur) ? cur : null));
+      await reload();
     });
     return () => { unlisten.then((f) => f()); };
   }, []);
@@ -196,13 +264,21 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
 
   const handleAdded = (entry: Entry) => {
     setEntries((prev) => [...prev, entry]);
-    setSelected(entry);
+    if (!editDirty) {
+      setCollection("all");
+      setSearch(""); clearFilters();
+      setActiveFolder(entry.folder_id ?? null);
+      setSelected(entry);
+    }
     setShowAdd(false);
     setShowSecurity(false);
   };
 
   // Jump from an audit finding to the entry itself
   const handleAuditSelect = (entry: Entry) => {
+    setCollection("all");
+    setActiveFolder(null);
+    setSearch(""); clearFilters();
     setSelected(entry);
     setShowSecurity(false);
   };
@@ -224,7 +300,26 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     setHelloEnabled(enabled);
   };
 
+  useEffect(() => {
+    const listener = listen<string>("entry-used", ({ payload }) => {
+      const used = Math.floor(Date.now() / 1000);
+      setEntries(prev => prev.map(e => e.id === payload ? { ...e, last_used_at: used } : e));
+      setSelected(cur => cur?.id === payload ? { ...cur, last_used_at: used } : cur);
+    });
+    return () => { listener.then(remove => remove()); };
+  }, []);
+
+  const toggleFavorite = async (entry: Entry) => {
+    try {
+      await changeEntry(entry.id, entry.favorite ? "unfavorite" : "favorite");
+      const favorite = !entry.favorite;
+      setEntries(prev => prev.map(e => e.id === entry.id ? { ...e, favorite } : e));
+      setSelected(cur => cur?.id === entry.id ? { ...cur, favorite } : cur);
+    } catch { setNotice("Could not update favorites. Try again."); }
+  };
+
   const handleUpdated = (updated: Entry) => {
+    updated = { ...updated, favorite: selected?.favorite };
     setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
     setSelected(updated);
   };
@@ -236,15 +331,15 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     setEntries((prev) => prev.filter((e) => e.id !== id));
     setSelected(null);
     scheduleDelete(
-      `Deleted “${entry.name}”`,
-      () => deleteEntry(id),
+      `Moved to trash: “${entry.name}”`,
+      () => changeEntry(id, "trash"),
       () => {
         setEntries((prev) => {
           const next = [...prev];
           next.splice(Math.min(index, next.length), 0, entry);
           return next;
         });
-        setSelected(entry);
+        setSelected(current => current ?? entry);
       }
     );
   };
@@ -279,15 +374,88 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
     );
   };
 
+  const feedback = (
+    <>
+      <SyncIndicator settingsOpen={showSettings} />
+      {loadFailed && <div role="alert" className="vault-notice">
+        Could not load entries and folders.
+        <button className="btn-ghost" onClick={reload}>Retry</button>
+      </div>}
+      {notice && <div role="alert" className="vault-notice">
+        {notice}
+        <button className="btn-ghost" onClick={() => setNotice("")}>Dismiss</button>
+      </div>}
+    </>
+  );
+
+  const chooseCollection = (value: Collection) => guard(() => {
+    setShowSecurity(false);
+    setSelected(null);
+    setCollection(value);
+    setSearch(""); clearFilters();
+    setActiveFolder(null);
+  });
+  const openTrash = async () => {
+    await commitPendingDelete();
+    setSheet("trash");
+  };
+  const empty = search || typeFilter || tagFilter ? "No matches. Try another search."
+    : activeFolder ? "No matching entries in this folder."
+    : collection === "favorites" ? "Star an item to see it here."
+    : collection === "recent" ? "Items appear here after you copy a credential."
+    : entries.length ? "No matching entries." : "Add your first login to get started.";
+  const tools = (<>
+    <div className="collection-tools">
+      <select aria-label="View entries" value={collection} onChange={e => chooseCollection(e.target.value as Collection)}>
+        <option value="all">All entries</option>
+        <option value="favorites">Favorites</option>
+        <option value="recent">Recently used</option>
+      </select>
+      <button className="btn-icon" title="Trash" onClick={openTrash}><Trash2 size={16}/></button>
+      <button className="btn-icon" title="Commands (Ctrl+K)" onClick={() => setSheet("commands")}><Command size={16}/></button>
+    </div>
+    <div className="collection-tools">
+      <select aria-label="Filter by type" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+        <option value="">All types</option>
+        {[...new Set(entries.map(e => e.category || "Login").concat(typeFilter).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}
+      </select>
+      <select aria-label="Filter by tag" value={tagFilter} onChange={e => setTagFilter(e.target.value)}>
+        <option value="">All tags</option>
+        {[...new Set(entries.flatMap(tagsOf).concat(tagFilter).filter(Boolean))].sort().map(t => <option key={t} value={t}>#{t}</option>)}
+      </select>
+    </div>
+  </>);
   const overlays = (
     <>
+        {sheet === "trash" && <Trash close={() => setSheet(null)} refresh={reload} />}
+        {sheet === "commands" && <Commands close={() => setSheet(null)} actions={[
+          { label: "Add entry", run: () => setShowAdd(true) },
+          { label: "All entries", run: () => chooseCollection("all") },
+          { label: "Favorites", run: () => chooseCollection("favorites") },
+          { label: "Recently used", run: () => chooseCollection("recent") },
+          { label: "Trash", run: openTrash },
+          { label: "Password health", run: () => guard(() => setShowSecurity(true)) },
+          { label: "Settings", run: () => setShowSettings(true) },
+          { label: "Lock vault", run: handleLock },
+        ]} />}
+        <dialog ref={discardDialog} className="panel discard-dialog" aria-label="Discard changes?"
+          onClose={() => setPending(null)}>
+          <strong>Discard unsaved changes?</strong>
+          <p>Your changes to this entry will be lost.</p>
+          <button className="btn-primary" onClick={() => discardDialog.current?.close()}>Keep editing</button>
+          <button className="btn-ghost" onClick={() => {
+            discardDialog.current?.close();
+            pending?.();
+          }}>Discard changes</button>
+        </dialog>
         {showAdd && (
           <AddEntryModal
             folders={folders}
             entries={entries}
             defaultFolderId={activeFolder ?? undefined}
             onAdded={handleAdded}
-            onClose={() => setShowAdd(false)}
+            onDirty={setAddDirty}
+            onClose={closeAdd}
           />
         )}
 
@@ -314,7 +482,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
             onShortcutChange={onShortcutChange}
             onImported={() => { setShowSettings(false); onLocked(); }}
             onBeforeVaultChange={commitPendingDelete}
-            onCsvImported={() => { listEntries().then(setEntries); listFolders().then(setFolders); }}
+            onCsvImported={reload}
             onClose={() => setShowSettings(false)}
           />
         )}
@@ -330,15 +498,15 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
       setShowSettings(false);
       setShowSecurity(false);
       // Tapping the active tab again pops back to the list, as on iOS
-      if (tab === "passwords") setSelected(null);
+      if (tab === "passwords") selectEntry(null);
     };
-    const goHealth = () => { setShowSettings(false); setShowSecurity(true); };
+    const goHealth = () => guard(() => { setShowSettings(false); setShowSecurity(true); });
 
     return (
       <div className="m-shell">
         <header className="m-nav">
           {selected && !showSecurity ? (
-            <button className="m-nav-back" onClick={() => setSelected(null)}>
+            <button className="m-nav-back" onClick={() => selectEntry(null)}>
               <ChevronLeft size={26} strokeWidth={2.25} />
               Passwords
             </button>
@@ -356,14 +524,15 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
             </>
           )}
         </header>
+        {feedback}
 
         <main className="m-body">
           {showSecurity ? (
             <SecurityView entries={entries} onSelect={handleAuditSelect} />
           ) : selected ? (
-            <EntryDetail entry={selected} folders={folders} onUpdated={handleUpdated} onDeleted={handleDeleted} editTrigger={editTrigger} />
+            <EntryDetail onFavorite={toggleFavorite} guard={guard} onDirty={setEditDirty} entry={selected} folders={folders} onUpdated={handleUpdated} onDeleted={handleDeleted} editTrigger={editTrigger} />
           ) : (
-            <EntryList
+            <EntryList filtered={filteredEntries} tools={tools} empty={empty}
               entries={entries}
               folders={folders}
               activeFolder={activeFolder}
@@ -372,7 +541,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
               onFolderRenamed={handleFolderRenamed}
               onFolderDeleted={handleFolderDeleted}
               selectedId={null}
-              onSelect={setSelected}
+              onSelect={selectEntry}
               search={search}
               onSearchChange={setSearch}
               searchInputRef={searchInputRef}
@@ -413,7 +582,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           {isMobile && selected && (
-            <button className="btn-icon" onClick={() => setSelected(null)} title="Back">
+            <button className="btn-icon" onClick={() => selectEntry(null)} title="Back">
               <ArrowLeft size={16} strokeWidth={2} />
             </button>
           )}
@@ -447,7 +616,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
           </button>
           <button
             className="btn-icon"
-            onClick={() => setShowSecurity((s) => !s)}
+            onClick={() => guard(() => setShowSecurity((s) => !s))}
             title="Password health"
             style={showSecurity ? { color: "var(--accent)", background: "var(--accent-tint)" } : undefined}
           >
@@ -470,6 +639,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
         </div>
       </div>
 
+      {feedback}
       {/* Body */}
       {showSecurity ? (
         <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
@@ -479,7 +649,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
       <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
         {/* Mobile: list and detail are separate screens; desktop: side by side */}
         {(!isMobile || !selected) && (
-          <EntryList
+          <EntryList filtered={filteredEntries} tools={tools} empty={empty}
             entries={entries}
             folders={folders}
             activeFolder={activeFolder}
@@ -488,7 +658,7 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
             onFolderRenamed={handleFolderRenamed}
             onFolderDeleted={handleFolderDeleted}
             selectedId={selected?.id ?? null}
-            onSelect={setSelected}
+            onSelect={selectEntry}
             search={search}
             onSearchChange={setSearch}
             searchInputRef={searchInputRef}
@@ -498,12 +668,18 @@ export default function MainWindow({ onLocked, timeoutMs, onTimeoutChange, theme
         {(!isMobile || selected) && (
         <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column" }}>
           {selected
-            ? <EntryDetail entry={selected} folders={folders} onUpdated={handleUpdated} onDeleted={handleDeleted} editTrigger={editTrigger} />
+            ? <EntryDetail onFavorite={toggleFavorite} guard={guard} onDirty={setEditDirty} entry={selected} folders={folders} onUpdated={handleUpdated} onDeleted={handleDeleted} editTrigger={editTrigger} />
             : (
               <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "10px" }}>
-                <p style={{ color: "var(--muted)", fontSize: "13px" }}>
-                  {entries.length === 0 ? "No entries yet — add one to get started." : "Select an entry to view it."}
-                </p>
+                {entries.length === 0 && !loadFailed ? (
+                  <div className="welcome-vault">
+                    <KeyRound size={30} />
+                    <h2>Save your first login</h2>
+                    <p>Add an account or import a CSV file from Settings. Star your most used logins for quick access.</p>
+                    <button className="btn-primary" onClick={() => setShowAdd(true)}>Add entry</button>
+                    <button className="btn-ghost" onClick={() => setShowSettings(true)}>Open Settings</button>
+                  </div>
+                ) : <p style={{ color: "var(--muted)" }}>Select an entry or press Ctrl+K for commands.</p>}
               </div>
             )
           }

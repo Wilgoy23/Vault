@@ -24,7 +24,7 @@ jobs:
           - platform: macos-latest
             args: "--target universal-apple-darwin"
           - platform: windows-latest
-            args: ""
+            args: "--bundles nsis,msi --config src-tauri/tauri.updater.conf.json"
 
     runs-on: ${{ matrix.platform }}
 
@@ -67,9 +67,11 @@ jobs:
         run: npm ci
 
       - name: Resolve version from tag
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         shell: bash
         run: |
-          TAG="${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || exit 1
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       - name: Set app version
@@ -80,17 +82,42 @@ jobs:
           sed -i.bak "1,/^version = /s/^version = \".*\"/version = \"$VERSION\"/" src-tauri/Cargo.toml
           rm -f src-tauri/Cargo.toml.bak
 
+      - name: Require Windows updater signing
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY before releasing Vault."
+            exit 1
+          fi
+
       - name: Build
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os == 'Windows' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
+          includeUpdaterJson: false
           tagName: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
           releaseName: "Vault ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
           releaseBody: "See the assets below to download this release."
           releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-') }}
+          args: ${{ runner.os == 'Windows' && contains(env.VERSION, '-') && '--bundles nsis --config src-tauri/tauri.updater.conf.json' || matrix.args }}
+
+      - name: Attach signed Windows update metadata to the draft
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          REQUIRE_MSI=true node scripts/update-manifest.mjs
+          cargo test --manifest-path src-tauri/Cargo.toml --test update_package -- --ignored
+          gh release upload "$TAG" src-tauri/target/release/bundle/nsis/latest.json --clobber
 
   # The unsigned iOS build (see ios.yml), run alongside the desktop builds.
   resolve-tag:
@@ -108,6 +135,7 @@ jobs:
 
   build-ios:
     needs: resolve-tag
+    if: ${{ !contains(needs.resolve-tag.outputs.version, '-') }}
     uses: ./.github/workflows/ios.yml
     with:
       version: ${{ needs.resolve-tag.outputs.version }}

@@ -80,12 +80,15 @@ jobs:
       - name: Generate Xcode project
         run: |
           if [ ! -d src-tauri/gen/apple ]; then
-            npm run tauri ios init -- --ci
+            npm run tauri -- ios init --ci
           fi
 
       # Adds the Password AutoFill extension and the app's Swift bridge to it
       # (src/autofill.rs links against that bridge). Must run before signing
       # is switched off below, which edits the project this regenerates.
+      - name: Type-check biometric bridge
+        run: xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios13.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" src-tauri/ios/App/BiometricUnlock.swift
+
       - name: Add AutoFill extension
         run: ruby src-tauri/ios/patch-xcode-project.rb
 
@@ -108,7 +111,7 @@ jobs:
       # is taken from the archive instead.
       - name: Build app
         run: |
-          npm run tauri ios build -- --ci || echo "::warning::tauri ios build exited non-zero (expected: unsigned export)"
+          npm run tauri -- ios build --ci || echo "::warning::tauri ios build exited non-zero (expected: unsigned export)"
 
       - name: Package .ipa
         run: |
@@ -118,6 +121,7 @@ jobs:
             exit 1
           fi
           APP=$(ls -d "$ARCHIVE"/Products/Applications/*.app | head -n 1)
+          plutil -extract NSFaceIDUsageDescription raw "$APP/Info.plist" | grep -q .
 
           # Unsigned builds carry no entitlements, and AltStore / Sideloadly
           # read the ones to request from the binaries. Ad-hoc sign with

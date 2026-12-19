@@ -1,10 +1,11 @@
+import { searchEntries } from "./utils/entries";
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import { Eye, EyeOff, ArrowLeft, AppWindow } from "lucide-react";
-import { isUnlocked, listEntries, unlock, writeClipboardText, scheduleClipboardClear, markEntryUsed, openMainWindow } from "./api";
+import { isUnlocked, listFolders, listEntries, unlock, writeClipboardText, scheduleClipboardClear, markEntryUsed, openMainWindow } from "./api";
 import { useVaultList } from "./utils/useVaultList";
-import { Entry } from "./types";
+import { Entry, Folder } from "./types";
 import { generateTOTP, totpSecondsLeft } from "./utils/totp";
 import { applyTheme, applyStyle, savedAppearance } from "./themes";
 import "./app.css";
@@ -330,6 +331,7 @@ const kbdStyle: React.CSSProperties = {
 
 export default function Overlay() {
   const [search, setSearch] = useState("");
+  const [folders, setFolders] = useState<Folder[]>([]);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [selectedEntry, setSelectedEntry] = useState<Entry | null>(null);
@@ -345,7 +347,23 @@ export default function Overlay() {
   const passwordRef = useRef<HTMLInputElement>(null);
   const selectedItemRef = useRef<HTMLDivElement>(null);
 
+  const [loadFailed, setLoadFailed] = useState(false);
+  const generation = useRef(0);
+  const loadEntries = async (request: number) => {
+    try {
+      const [data, groups] = await Promise.all([listEntries(), listFolders()]);
+      if (generation.current !== request) return;
+      setFolders(groups);
+      setEntries(data);
+      setLoadFailed(false);
+      setTimeout(() => inputRef.current?.focus(), 0);
+    } catch {
+      if (generation.current === request) setLoadFailed(true);
+    }
+  };
+
   const resetAndLoad = async () => {
+    const request = ++generation.current;
     const { themeId, styleId } = savedAppearance();
     applyTheme(themeId);
     applyStyle(styleId);
@@ -355,11 +373,10 @@ export default function Overlay() {
     setPassword("");
     setUnlockError("");
     const ok = await isUnlocked();
+    if (generation.current !== request) return;
     setLocked(!ok);
     if (ok) {
-      const data = await listEntries();
-      setEntries(data);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      await loadEntries(request);
     } else {
       setTimeout(() => passwordRef.current?.focus(), 0);
     }
@@ -367,7 +384,10 @@ export default function Overlay() {
 
   // Don't keep decrypted entries (or running TOTP timers) around while hidden
   const clearEntries = () => {
+    generation.current++;
+    setLoadFailed(false);
     setEntries([]);
+    setFolders([]);
     setSelectedEntry(null);
     setSearch("");
   };
@@ -393,13 +413,13 @@ export default function Overlay() {
     setUnlockError("");
     setUnlocking(true);
     try {
+      const request = ++generation.current;
       await unlock(password);
-      const data = await listEntries();
-      setEntries(data);
+      void emit("vault-unlocked");
+      if (generation.current !== request) return;
       setLocked(false);
       setPassword("");
-      await emit("vault-unlocked");
-      setTimeout(() => inputRef.current?.focus(), 0);
+      await loadEntries(request);
     } catch {
       setUnlockError("Wrong password.");
       passwordRef.current?.select();
@@ -408,13 +428,7 @@ export default function Overlay() {
     }
   };
 
-  const filtered = entries
-    .filter(
-      (e) =>
-        e.name.toLowerCase().includes(search.toLowerCase()) ||
-        e.email.toLowerCase().includes(search.toLowerCase()) ||
-        (e.username ?? "").toLowerCase().includes(search.toLowerCase())
-    )
+  const filtered = searchEntries(entries.filter(e => !e.category), folders, search)
     .sort((a, b) => frecency(b) - frecency(a));
 
   const openEntry = (entry: Entry) => setSelectedEntry(entry);
@@ -511,7 +525,12 @@ export default function Overlay() {
           </div>
 
           <div style={{ flex: 1, overflowY: "auto" }}>
-            {filtered.length === 0 && search ? (
+            {loadFailed ? (
+              <div role="alert" className="vault-notice">
+                Could not load entries.
+                <button className="btn-ghost" onClick={() => loadEntries(++generation.current)}>Retry</button>
+              </div>
+            ) : filtered.length === 0 && search ? (
               <div style={{ padding: "20px", color: "var(--muted)", fontSize: "13px", textAlign: "center" }}>
                 No results for "{search}"
               </div>
@@ -540,7 +559,7 @@ export default function Overlay() {
                       {entry.name}
                     </div>
                     <div style={{ color: "var(--muted)", fontSize: "11.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {entry.email || entry.username}
+                      {/(?:^|\s)site:/i.test(search) && !entry.url?.trim() && "Name only - "}{entry.email || entry.username}
                     </div>
                   </div>
                   {entry.totp_secret && <TotpBadge secret={entry.totp_secret} />}

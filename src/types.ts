@@ -5,7 +5,7 @@ export interface Folder {
   updated_at?: number;
 }
 
-/** Only logins exist today; the backend carries the field for future item types. */
+/** Storage format shared by all categories. An empty category identifies a login. */
 export type EntryKind = "login";
 
 export interface PastPassword {
@@ -15,6 +15,9 @@ export interface PastPassword {
 }
 
 export interface Entry {
+  category?: string;
+  tags?: string;
+  favorite?: boolean;
   id: string;
   name: string;
   kind?: EntryKind;
