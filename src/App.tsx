@@ -98,6 +98,8 @@ export default function App() {
 
   const [shortcut, setShortcut] = useState("Ctrl+Shift+P");
   // Why the vault was locked, when it wasn't the user's doing
+  // A manual lock must stay locked until the user explicitly asks to reopen it.
+  const promptOnOpen = useRef(true);
   const [lockNotice, setLockNotice] = useState("");
   // Bumped when another vault becomes active, so the lock screen starts over
   // for it (whether it exists yet, Hello, its sync folder)
@@ -173,11 +175,13 @@ export default function App() {
   // screen is turned off or the app switcher is opened.
   useEffect(() => {
     if (!isMobile || screen !== "main") return;
+    promptOnOpen.current = false;
     const onVisibilityChange = () => {
       if (document.visibilityState !== "hidden") return;
       // A native file picker hides the webview too; that is not the app going
       // away, and locking there would break an import mid-flight.
       if (nativeDialogOpen()) return;
+      promptOnOpen.current = true;
       lock().catch(() => {});
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -219,7 +223,7 @@ export default function App() {
     return (
       <>
         {!isMobile && <ContextMenu />}
-        <LockScreen key={vaultGeneration} notice={lockNotice} onUnlocked={() => { setLockNotice(""); setScreen("main"); }} />
+        <LockScreen autoPrompt={promptOnOpen.current} key={vaultGeneration} notice={lockNotice} onUnlocked={() => { setLockNotice(""); setScreen("main"); }} />
       </>
     );
   }

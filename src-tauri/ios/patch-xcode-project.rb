@@ -35,6 +35,9 @@ app["entitlements"] = { "path" => "#{NATIVE}/Config/App.entitlements" }
 base = ((app["settings"] ||= {})["base"] ||= {})
 base["SWIFT_VERSION"] ||= "5.0"
 deps = (app["dependencies"] ||= [])
+["Security.framework", "LocalAuthentication.framework"].each do |sdk|
+  deps << { "sdk" => sdk } unless deps.any? { |d| d["sdk"] == sdk }
+end
 deps << { "target" => EXTENSION } unless deps.any? { |d| d["target"] == EXTENSION }
 
 # ── Extension target ────────────────────────────────────────────────────────

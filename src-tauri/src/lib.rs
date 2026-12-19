@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "ios")]
 mod autofill;
+#[cfg(any(target_os = "ios", test))]
+mod biometrics;
 mod crypto;
 mod csv_import;
 #[cfg(all(desktop, target_os = "windows"))]
@@ -136,6 +138,10 @@ fn toggle_overlay(app: &tauri::AppHandle) {
 /// zeroize themselves when dropped/replaced, so locking really does
 /// scrub the secrets from memory.
 struct AppState {
+    #[cfg(target_os = "ios")]
+    password_at: i64,
+    #[cfg(target_os = "ios")]
+    generation: u64,
     key: Option<Zeroizing<[u8; 32]>>,
     data: Option<VaultData>,
 }
@@ -143,6 +149,10 @@ struct AppState {
 impl AppState {
     fn locked() -> Self {
         Self {
+            #[cfg(target_os = "ios")]
+            password_at: 0,
+            #[cfg(target_os = "ios")]
+            generation: 0,
             key: None,
             data: None,
         }
@@ -188,6 +198,8 @@ async fn create_vault(
     password.zeroize();
     let (key, data) = result?;
     let mut s = state.lock().unwrap();
+    #[cfg(target_os = "ios")]
+    { s.password_at = biometrics::now(); }
     s.key = Some(key);
     s.data = Some(data);
     Ok(())
@@ -204,6 +216,8 @@ async fn unlock(app: tauri::AppHandle, mut password: String, state: State<'_, Va
     #[cfg(target_os = "ios")]
     autofill::refresh(&data);
     let mut s = state.lock().unwrap();
+    #[cfg(target_os = "ios")]
+    { s.password_at = biometrics::now(); }
     s.key = Some(key.clone());
     s.data = Some(data);
     drop(s);
@@ -234,6 +248,11 @@ async fn change_master_password(
     current_password.zeroize();
     new_password.zeroize();
     let new_key = result?;
+    #[cfg(target_os = "ios")]
+    {
+        s.password_at = biometrics::now();
+        if let Some(id) = active_vault_id(&app) { let _ = biometrics::forget(&id); }
+    }
     // Replacing the old key zeroizes it on drop
     s.key = Some(new_key.clone());
     drop(guard);
@@ -248,6 +267,11 @@ async fn change_master_password(
 fn lock_and_notify(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<VaultState>() {
         let mut s = state.lock().unwrap();
+        #[cfg(target_os = "ios")]
+        {
+            s.password_at = 0;
+            s.generation = s.generation.wrapping_add(1);
+        }
         // Dropping these zeroizes the key and all decrypted entries
         s.key = None;
         s.data = None;
@@ -780,6 +804,8 @@ async fn import_vault(app: tauri::AppHandle) -> Result<bool, String> {
         return Ok(false);
     };
     let src = picked.into_path().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "ios")]
+    if let Some(id) = active_vault_id(&app) { biometrics::forget(&id)?; }
     vault::import_vault(&src)?;
     // Clear the in-memory session so the user must re-unlock with the new
     // vault's password; dropping the fields zeroizes them
@@ -1407,6 +1433,8 @@ async fn remove_vault(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let mut reg = vaults.lock().unwrap();
     #[cfg(target_os = "ios")]
     let fed_autofill = reg.autofill.as_deref() == Some(id.as_str());
+    #[cfg(target_os = "ios")]
+    biometrics::forget(&id)?;
     let removed = reg.remove(&id)?;
     let owns_home = reg.owns_home(&removed.home);
     reg.save()?;
@@ -1904,6 +1932,12 @@ pub fn run() {
             write_clipboard_text,
             schedule_clipboard_clear,
             set_lock_on_system_events,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_status,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_configure,
+            #[cfg(target_os = "ios")]
+            biometrics::ios::bio_unlock,
             quick_unlock_available,
             quick_unlock_armed,
             arm_quick_unlock,

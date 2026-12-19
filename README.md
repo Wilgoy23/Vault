@@ -17,6 +17,7 @@ A local, end-to-end encrypted password manager for desktop and mobile, built wit
 - **Auto-lock**: configurable inactivity timeout, from 1 minute to 1 hour, or never
 - **Lock on screen lock or sleep**: the vault locks when the machine goes to sleep, and on Windows also when the screen locks (optional)
 - **Lock in the background**: on iOS and Android, the vault locks as soon as the app leaves the foreground
+- **Face ID and Touch ID on iOS** unlock the main app after per-vault setup in Settings > Security. The iOS Keychain protects the vault key on this device. The master password remains available as a fallback.
 - **Windows Hello quick unlock**: unlock with a fingerprint, face or PIN after the first unlock. Nothing is written to disk, so a cold start still needs the master password
 - **Clipboard auto-clear**: copied secrets are wiped from the clipboard after 30 seconds by a system-level clear, which adds no blank history entry
 - **Password health**: flags reused passwords, weak passwords, and passwords that haven't changed in over a year
@@ -283,3 +284,11 @@ Choose Update now to download and verify the installer and its version. Finish e
 4. From a previous updater-enabled installation, check for updates and verify the version, notes, backup and restart using a disposable vault. Confirm that the same version is no longer offered.
 
 Updater signatures are separate from Windows Authenticode. The signing key must remain available for future releases. Replacing it without a transition build would require another manual installation.
+
+## Unlocking Vault on iPhone and iPad
+
+Unlock with the master password, then enable Face ID or Touch ID in Settings > Security for the active vault. Choose whether to prompt automatically on launch and return from the background. A manual lock always waits for a tap. Cancelling a prompt leaves password entry available.
+
+The default window lasts seven days from password authentication. You can choose one or thirty days instead. After expiry, use the master password and re-enable biometrics. Changing the interval requires a password-authenticated session. Changing biometric enrollment, replacing a vault from backup or changing its password requires fresh setup.
+
+AutoFill has its own separate key. Enabling quick unlock does not grant the extension access to the vault key.

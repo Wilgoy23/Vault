@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to unlock the vault you enabled on this device.</string>
 	<!-- Make the app's Documents folder visible in the Files app so the
 	     user can retrieve vault-backup.enc and drop backups in for import. -->
 	<key>UIFileSharingEnabled</key>
